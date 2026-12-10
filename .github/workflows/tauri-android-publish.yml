@@ -91,7 +91,13 @@ jobs:
           npm run tauri -- android init --ci --skip-targets-install --config "$config"
           node scripts/android-native.cjs
           npm run tauri -- icon ../ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
-          npm run tauri -- android build --ci --apk --target aarch64 --config "$config"
+          # Maven Central répond parfois 429 (trop de requêtes) aux machines GitHub : on retente après une pause
+          for attempt in 1 2 3; do
+            if npm run tauri -- android build --ci --apk --target aarch64 --config "$config"; then break; fi
+            if [ "$attempt" = 3 ]; then echo 'Échec du build Android après 3 essais.' >&2; exit 1; fi
+            echo "Essai $attempt échoué (dépendances Gradle ?). Nouvel essai dans $((attempt * 90)) s."
+            sleep $((attempt * 90))
+          done
       - name: Vérifier l'identité, la version et la bibliothèque ARM64
         run: |
           mapfile -d '' -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print0)
