@@ -5,13 +5,13 @@ plugins {
 
 android {
     namespace = "io.affex.stt"
-    compileSdk = 36
+    compileSdk = 37
+    buildFeatures { buildConfig = true }
 
     defaultConfig {
         minSdk = 21
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        consumerProguardFiles("consumer-rules.pro")
     }
 
     buildTypes {
