@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "android-file-preview",
+  "description": "Export et ouverture de documents Android",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": [
+    "file-preview:allow-open",
+    "file-preview:allow-export-file",
+    "fs:allow-mkdir",
+    "fs:allow-remove",
+    {
+      "identifier": "fs:scope",
+      "allow": [{ "path": "$APPCACHE/frst-exports" }, { "path": "$APPCACHE/frst-exports/**" }]
+    }
+  ]
+}

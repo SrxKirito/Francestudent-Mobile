@@ -600,7 +600,7 @@ async function streamChat(conversation, text, attachments, onDelta, onEvent, res
       } catch {}
     } else {
       baseline = new Set();
-      if (window.Capacitor?.getPlatform?.() === 'ios') {
+      if (['ios', 'android'].includes(window.Capacitor?.getPlatform?.())) {
         try {
           const res = await apiFetch('/chats?limit=100&sortedBy=lastMessageAt');
           const data = res.ok ? await res.json() : null;
@@ -616,10 +616,10 @@ async function streamChat(conversation, text, attachments, onDelta, onEvent, res
       return await streamChatRequest(conversation, text, attachments, value => { latestOutput = value; onDelta(value); }, onEvent, resume);
     } catch (error) {
       if (stopRequested) return latestOutput;
-      // L'erreur native porte le vrai état iOS, même si visibilitychange a été différé.
+      // L'erreur native porte le vrai état d'arrière-plan, même si visibilitychange a été différé.
       backgrounded = backgrounded || error.backgrounded === true;
       if (error.localPlugin || error.auth || (error.status && !(resume && [404,409,410].includes(error.status))) || error.fromStream || error.upload) throw error;
-      if (!backgrounded && window.Capacitor?.getPlatform?.() !== 'ios') throw error;
+      if (!backgrounded && !['ios', 'android'].includes(window.Capacitor?.getPlatform?.())) throw error;
       // Attendre le retour au premier plan avant les lectures de récupération.
       while (document.hidden && !stopRequested) await new Promise(resolve => setTimeout(resolve, 500));
       if (stopRequested) return latestOutput;

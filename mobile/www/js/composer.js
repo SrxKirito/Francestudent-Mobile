@@ -466,7 +466,8 @@ async function addFilesBatch(fileList) {
 
 async function openAttachmentPicker(inputId) {
   const cap = window.Capacitor;
-  if (cap?.getPlatform?.() !== "ios" || !["photo-input", "file-input"].includes(inputId)) {
+  const platform = cap?.getPlatform?.();
+  if ((platform !== "ios" && platform !== "android") || !["photo-input", "file-input"].includes(inputId)) {
     $(inputId).click();
     return;
   }
@@ -474,7 +475,7 @@ async function openAttachmentPicker(inputId) {
   openAttachmentPicker.busy = true;
   try {
     const picker = cap.Plugins?.AttachmentPicker;
-    if (!picker || typeof picker.pickPhotos !== 'function' || typeof picker.pickFiles !== 'function') throw new Error('Le sélecteur iPhone est indisponible. Ferme puis rouvre l’app après sa mise à jour.');
+    if (!picker || typeof picker.pickPhotos !== 'function' || typeof picker.pickFiles !== 'function') throw new Error('Le sélecteur de fichiers du téléphone est indisponible. Ferme puis rouvre l’app après sa mise à jour.');
     const result = await (inputId === "photo-input" ? picker.pickPhotos() : picker.pickFiles());
     const files = (result.files || []).map(item => {
       const binary = atob(item.data);

@@ -39,7 +39,6 @@ impl<R: Runtime> Stt<R> {
             .map_err(Into::into)
     }
 
-    #[cfg(target_os = "ios")]
     pub async fn speak(&self, sequence: u64, text: String, language: String) -> crate::Result<()> {
         self.0
             .run_mobile_plugin_async(
@@ -50,7 +49,6 @@ impl<R: Runtime> Stt<R> {
             .map_err(Into::into)
     }
 
-    #[cfg(target_os = "ios")]
     pub async fn stop_speaking(&self, sequence: u64) -> crate::Result<()> {
         self.0
             .run_mobile_plugin_async("stopSpeaking", serde_json::json!({ "sequence": sequence }))

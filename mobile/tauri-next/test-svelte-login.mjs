@@ -289,4 +289,53 @@ await test("corps non textuel converti en texte", async () => {
   assert.equal(await run(), "SESSIONVALUE");
 });
 
+const chooser = (extra) => html({ title: "Choisissez votre compte - France Student", text: "Choisissez votre compte Compte A Compte B", ...extra });
+const chooserForm = {
+  action: MY + "/account/select",
+  method: "POST",
+  fields: [field({ name: "token", type: "hidden", value: "T" })],
+  buttons: [
+    { name: "id", value: "11", type: "submit", label: "Compte A" },
+    { name: "id", value: "12", type: "submit", label: "Compte B" },
+    { name: "new", value: "1", type: "submit", label: "Créer un nouveau compte" }
+  ]
+};
+
+await test("plusieurs comptes (formulaire) : le premier compte est choisi, jamais « créer »", async () => {
+  const { s, run } = attempt({
+    [`POST ${MY}/login`]: redirect(MY + "/choose"),
+    [`GET ${MY}/choose`]: chooser({ forms: [chooserForm] }),
+    [`POST ${MY}/account/select`]: redirect(IA + "/api/auth/callback/whmcs?code=1")
+  });
+  assert.equal(await run(), "SESSIONVALUE");
+  const post = s.log.find(input => input.url === MY + "/account/select");
+  assert.equal(new URLSearchParams(post.data).get("id"), "11");
+  assert.equal(new URLSearchParams(post.data).get("new"), null);
+});
+
+await test("plusieurs comptes (liens) : le lien du compte est suivi, pas la navigation", async () => {
+  const { s, run } = attempt({
+    [`POST ${MY}/login`]: redirect(MY + "/choose"),
+    [`GET ${MY}/choose`]: chooser({ links: [{ href: MY + "/clientarea.php", label: "Espace client" }, { href: MY + "/account/select/42", label: "Compte A" }] }),
+    [`GET ${MY}/account/select/42`]: redirect(IA + "/api/auth/callback/whmcs?code=1")
+  });
+  assert.equal(await run(), "SESSIONVALUE");
+  assert.ok(!s.log.some(input => input.url === MY + "/clientarea.php"));
+});
+
+await test("plusieurs comptes sans choix reconnu : message clair avec le contenu de la page", async () => {
+  const { run } = attempt({
+    [`POST ${MY}/login`]: redirect(MY + "/choose"),
+    [`GET ${MY}/choose`]: chooser({ links: [{ href: MY + "/aide", label: "Aide" }] })
+  });
+  await assert.rejects(run, error => error.auth === true && /Choix du compte client impossible/.test(error.message) && /Aide/.test(error.message));
+});
+
+await test("une page ordinaire sans « choisissez votre compte » reste une page inattendue", async () => {
+  const { run } = attempt({
+    [`POST ${MY}/login`]: redirect(MY + "/autre"),
+    [`GET ${MY}/autre`]: html({ title: "Maintenance", text: "Revenez plus tard", forms: [chooserForm] })
+  });
+  await rejectsAuth(run, /Page inattendue/);
+});
 console.log(`test-svelte-login : ${count} tests réussis`);

@@ -1,0 +1,102 @@
+# Équivalent Android de « Vérifier la préversion Tauri iPhone » : relancé par tout push sur migration/tauri-mobile
+# qui modifie un chemin listé ci-dessous. Construit un APK ARM64 de test (clé temporaire), sans rien publier.
+name: Vérifier la préversion Tauri Android
+on:
+  workflow_dispatch:
+  push:
+    branches:
+    - migration/tauri-mobile
+    paths:
+    - mobile/tauri-api/**
+    - mobile/tauri-next/**
+    - mobile/www/**
+    - docs/api-audit/openapi.json
+    - .github/workflows/tauri-android-preview.yml
+permissions:
+  contents: read
+concurrency:
+  group: tauri-android-preview-check-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  ANDROID_BUILD_TOOLS: 37.0.0
+  ANDROID_PREVIEW_ID: org.francestudent.mobile.next
+jobs:
+  android-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile/tauri-next
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: mobile/tauri-next/package-lock.json
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+    - uses: android-actions/setup-android@v3
+      with:
+        packages: platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;29.0.14206865
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android
+    - name: Installer les dépendances du client
+      run: npm ci
+    - name: Tester les contrats et l'interface
+      run: |
+        set -euo pipefail
+        npm test
+        npm run check
+        npm run build
+        cargo test --locked --manifest-path ../tauri-api/Cargo.toml
+    - name: Initialiser et construire l'APK ARM64
+      run: |
+        set -euo pipefail
+        export NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+        export ANDROID_NDK_HOME="$NDK_HOME"
+        test -d "$NDK_HOME/toolchains/llvm"
+        test "$(node -p 'require("./src-tauri/tauri.conf.json").identifier')" = "$ANDROID_PREVIEW_ID"
+        config=$(printf '{"productName":"France Student Preview","bundle":{"android":{"versionCode":%s}}}' "$GITHUB_RUN_NUMBER")
+        npm run tauri -- android init --ci --skip-targets-install --config "$config"
+        node scripts/android-native.cjs
+        npm run tauri -- icon ../ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
+        npm run tauri -- android build --ci --apk --target aarch64 --config "$config"
+    - name: Vérifier l'APK (identité, permissions, bibliothèque ARM64)
+      run: |
+        set -euo pipefail
+        mapfile -d '' -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print0)
+        test "${#apks[@]}" -eq 1 || { echo "Un seul APK est attendu ; ${#apks[@]} trouvé(s)." >&2; exit 1; }
+        apk=${apks[0]}
+        tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+        badging=$("$tools/aapt2" dump badging "$apk")
+        grep -q "^package: name='$ANDROID_PREVIEW_ID' versionCode='$GITHUB_RUN_NUMBER' " <<< "$badging"
+        if grep -q '^application-debuggable' <<< "$badging"; then echo 'APK débogable refusé.' >&2; exit 1; fi
+        for permission in android.permission.INTERNET android.permission.RECORD_AUDIO android.permission.POST_NOTIFICATIONS; do
+        grep -q "^uses-permission: name='$permission'" <<< "$badging" || { echo "Permission manquante : $permission" >&2; exit 1; }
+        done
+        unzip -Z -1 "$apk" | grep -Fx 'lib/arm64-v8a/libfrancestudent_mobile_lib.so'
+        mkdir -p "$RUNNER_TEMP/android-test"
+        "$tools/zipalign" -P 16 -f 4 "$apk" "$RUNNER_TEMP/android-test/unsigned.apk"
+    - name: Signer avec une clé temporaire
+      run: |
+        set -euo pipefail
+        tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+        store="$RUNNER_TEMP/ephemeral-preview.p12"
+        trap 'rm -f -- "$store"' EXIT
+        keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$store" -storepass android -alias test-preview -keyalg RSA -keysize 2048 -validity 365 -dname 'CN=France Student Android Test'
+        "$tools/apksigner" sign --ks "$store" --ks-key-alias test-preview --ks-pass pass:android --out "$RUNNER_TEMP/android-test/FranceStudent-Tauri-Android.apk" "$RUNNER_TEMP/android-test/unsigned.apk"
+        "$tools/apksigner" verify --verbose "$RUNNER_TEMP/android-test/FranceStudent-Tauri-Android.apk"
+    - name: Conserver l'APK de préversion
+      uses: actions/upload-artifact@v4
+      with:
+        name: FranceStudent-Tauri-Android-preview
+        path: ${{ runner.temp }}/android-test/FranceStudent-Tauri-Android.apk
+        if-no-files-found: error
+        retention-days: 7

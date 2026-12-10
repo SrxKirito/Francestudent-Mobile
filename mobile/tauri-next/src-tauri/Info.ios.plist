@@ -4,7 +4,7 @@
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>fr</string>
   <key>CFBundleDisplayName</key><string>FranceStudent Chat</string>
-  <key>NSCameraUsageDescription</key><string>Prendre une photo à joindre à votre discussion.</string>
+  <key>NSCameraUsageDescription</key><string>Prendre une photo à joindre à votre discussion ou scanner le QR code affiché par FS-CLI pour lier votre ordinateur.</string>
   <key>NSPhotoLibraryUsageDescription</key><string>Choisir une image à joindre à votre discussion ou à utiliser comme photo de profil.</string>
   <key>NSMicrophoneUsageDescription</key><string>Utiliser le microphone pour dicter vos messages.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Transcrire votre voix pour rédiger vos messages.</string>

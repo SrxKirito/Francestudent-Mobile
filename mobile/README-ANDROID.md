@@ -22,3 +22,26 @@ ne maintient pas un service Android permanent en arrière-plan.
 
 La compilation CI ne remplace pas un essai sur téléphone : vérifier scanner,
 annulation, coffre après relance, révocation, veille et changement de projet.
+
+## Parité avec l’app iPhone
+
+Les plugins natifs de `android-native` couvrent les mêmes appels JavaScript que
+les plugins Swift :
+
+| Plugin JS | iPhone | Android |
+| --- | --- | --- |
+| `ChatStream` (`start`, `read`, `cancel`, `configureNotifications`) | `ChatStreamPlugin.swift` | `ChatStreamPlugin.java` : flux HTTPS réservé à `api.francestudent.ai`, tampon de 32 Mio, notification locale si la réponse se termine en arrière-plan (autorisation `POST_NOTIFICATIONS` demandée sur Android 13+). |
+| `AttachmentPicker` (`pickPhotos`, `pickFiles`) | PHPicker / UIDocumentPicker | `AttachmentPickerPlugin.java` : sélecteur de photos (10 max, JPEG 2048 px) et de fichiers, 50 Mio au total. |
+| `FileSaver` (`save`, `preview`) | dossier Documents / QuickLook | `FileSaverPlugin.java` : l’enregistrement passe par le sélecteur Android d’emplacement ; l’aperçu ouvre une application compatible via FileProvider. Images et texte restent affichés dans l’app. |
+| `QRScanner`, `IDELinkVault` | VisionKit / Trousseau | Google Code Scanner / AndroidKeyStore |
+
+`npm run sync` copie aussi l’icône et le logo du catalogue `ios/.../Assets.xcassets`
+(icône adaptative sur fond `#0f0f10`, écran de démarrage centré), déclare les
+autorisations (caméra, micro, notifications), la requête de reconnaissance vocale
+et le FileProvider. Sans service Android permanent, une génération longue peut être
+interrompue quand l’app est en arrière-plan ; l’app reprend alors le flux existant au
+retour, comme sur iPhone.
+
+À contrôler sur téléphone : aspect de l’icône adaptative, zones sûres et clavier
+(l’adaptation `ios-compat` ne s’applique qu’à iOS), aperçu PDF/Office, notifications.
+

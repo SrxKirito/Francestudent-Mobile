@@ -1,6 +1,6 @@
 /* design-clean.css : interface épurée, sans brillance ni dégradé (chargé en dernier) */
 :root {
-  --bg: #0f0f10; --sidebar: #0b0b0c; --surface: #171718; --hover: #232325;
+  --bg: #0f0f10; --sidebar: #0f0f10; --surface: #171718; --hover: #232325;
   --text: #ededed; --muted: #8e8e93; --border: #272729;
   --brand: #ededed; --brand-2: #ededed; --accent: #ededed; --on-accent: #0f0f10;
   --grad: #ededed; --glow: transparent; --glass: #171718;

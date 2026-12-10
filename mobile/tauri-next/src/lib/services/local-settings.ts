@@ -56,6 +56,17 @@ export const IMAGE_MODEL_CATALOG: readonly ImageModelOption[] = [
 ];
 
 export const NOTIFICATIONS_UNAVAILABLE = "Les notifications de fin de réponse ne sont disponibles que sur iOS.";
+export const NOTIFICATIONS_ENABLED = "Notifications locales activées en arrière-plan.";
+export const NOTIFICATIONS_DISABLED = "Notifications désactivées. Si nécessaire, autorise-les dans les réglages Android.";
+export const NOTIFICATIONS_DENIED = "Notifications refusées par Android. Autorise-les dans les réglages du téléphone puis réessaie.";
+
+/** Notification système de fin de réponse (Android) : l'autorisation est demandée à l'activation, jamais avant. */
+export interface CompletionNotifier {
+  readonly supported: boolean;
+  /** `true` si l'autorisation est accordée (ou l'était déjà). */
+  enable(): Promise<boolean>;
+  notify(title: string): Promise<void>;
+}
 export const STORAGE_REFUSED = "Impossible d’enregistrer les réglages : le stockage local est refusé.";
 
 const THEMES: readonly Theme[] = ["system", "light", "dark"];
@@ -124,7 +135,7 @@ function normalizeSettings(input: unknown): LocalSettings {
 
 export type SettingsStorage = Pick<Storage, "getItem" | "setItem">;
 
-export function createStorageSettings(storage: SettingsStorage, key: string = STORE_KEY): LocalSettingsGateway {
+export function createStorageSettings(storage: SettingsStorage, key: string = STORE_KEY, notifier?: CompletionNotifier): LocalSettingsGateway {
   function readRaw(): string | null {
     try {
       return storage.getItem(key);
@@ -154,7 +165,7 @@ export function createStorageSettings(storage: SettingsStorage, key: string = ST
       };
     },
     catalog() {
-      return { imageModels: IMAGE_MODEL_CATALOG, notificationsSupported: false };
+      return { imageModels: IMAGE_MODEL_CATALOG, notificationsSupported: notifier?.supported === true };
     },
     update(patch) {
       const valid = validatePatch(patch);
@@ -168,7 +179,17 @@ export function createStorageSettings(storage: SettingsStorage, key: string = ST
       write(next as StatePatch);
     },
     async toggleNotifications() {
-      throw new Error(NOTIFICATIONS_UNAVAILABLE);
+      if (!notifier?.supported) throw new Error(NOTIFICATIONS_UNAVAILABLE);
+      if (parseStoredState(readRaw(), () => "").completionNotifications) {
+        write({ completionNotifications: false });
+        return NOTIFICATIONS_DISABLED;
+      }
+      if (!(await notifier.enable())) {
+        write({ completionNotifications: false });
+        return NOTIFICATIONS_DENIED;
+      }
+      write({ completionNotifications: true });
+      return NOTIFICATIONS_ENABLED;
     },
     instructionsSaved() {
       write({ customInstructionsManaged: true, fileInstrSynced: true });

@@ -37,6 +37,8 @@
     onnewchat: () => void;
     onprojects: () => void;
     onlibrary: () => void;
+    /** Ouvre France IDE ; absent hors Android, le bouton n'est alors pas affiché. */
+    onfranceide?: () => void;
     onprojectsettings: () => void;
     onleaveproject: () => void;
     onsettings: () => void;
@@ -70,6 +72,7 @@
     onnewchat,
     onprojects,
     onlibrary,
+    onfranceide,
     onprojectsettings,
     onleaveproject,
     onsettings,
@@ -96,7 +99,8 @@
   </div>
   <button id="projects-open" class="side-nav-item" type="button" onclick={onprojects}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M7 10h10v7H7z"/></svg><span>Projets</span></button>
   <button id="library-open" class="side-nav-item" type="button" onclick={onlibrary}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 4h6v16H4zM10 4h5v16h-5zM16 5l4-1 3 15-4 1z"/></svg><span>Bibliothèque</span></button>
-  <div id="project-context" hidden={!project}><strong id="project-context-name">{project?.name ?? ""}</strong><button id="project-settings-open" class="side-nav-item" type="button" hidden={project?.sharedWithMe === true} onclick={onprojectsettings}>⚙ Paramètres du projet</button><button id="project-leave" class="side-nav-item" type="button" onclick={onleaveproject}>‹ Retour à la page principale</button><p id="project-status" class="settings-hint" role="status">{projectStatus}</p></div>
+  {#if onfranceide}<button id="france-ide-open" class="side-nav-item" type="button" onclick={onfranceide}><span aria-hidden="true">&lt;/&gt;</span><span>France IDE</span></button>{/if}
+    <div id="project-context" hidden={!project}><strong id="project-context-name">{project?.name ?? ""}</strong><button id="project-settings-open" class="side-nav-item" type="button" hidden={project?.sharedWithMe === true} onclick={onprojectsettings}>⚙ Paramètres du projet</button><button id="project-leave" class="side-nav-item" type="button" onclick={onleaveproject}>‹ Retour à la page principale</button><p id="project-status" class="settings-hint" role="status">{projectStatus}</p></div>
   {#if archive.available}<ArchivedChats {archive} ontoggle={ontogglearchive} onrestore={onrestorearchived} ondownload={ondownloadarchived} onmore={onmorearchived} />{/if}
   <HistoryList {groups} searching={query.trim() !== ""} {currentId} {menuId} {markFor} {onopen} {onmenu} onscroll={onhistoryscroll} />
   <div class="sidebar-bottom">

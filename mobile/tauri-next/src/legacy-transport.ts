@@ -1,6 +1,4 @@
-import { save } from "@tauri-apps/plugin-dialog";
-import { open } from "@tauri-apps/plugin-fs";
-import { saveWithDialog, saveResponseWithDialog } from "./save-file.js";
+import { saveBytes, saveResponse } from "./lib/services/file-saver.ts";
 import { native, requestStream, uploadFile } from "./lib/services/transport.ts";
 
 // Pont transitoire pour l'interface historique (iframe). Les appels Rust vivent dans
@@ -13,9 +11,9 @@ export function installLegacyTransport() {
     writeSession: native.writeSession,
     deleteSession: native.deleteSession,
     scheduleMigration: native.scheduleMigration,
-    saveFile: (name: string, bytes: Uint8Array) => saveWithDialog(save, open, name, bytes),
-    saveResponse: (name: string, response: Response) => saveResponseWithDialog(save, open, name, response),
-    canOpenSavedFile: native.speechSupported,
+    saveFile: saveBytes,
+    saveResponse,
+    canOpenSavedFile: native.savedFileOpenSupported,
     openSavedFile: native.openSavedFile,
     upload: uploadFile,
     request: requestStream

@@ -1,3 +1,4 @@
+mod ide_link;
 mod migration_host;
 mod migration_startup_lock;
 
@@ -462,12 +463,17 @@ async fn cancel_generation(state: State<'_, AppState>, id: Uuid) -> Result<(), S
 
 #[tauri::command]
 fn speech_supported() -> bool {
-    cfg!(target_os = "ios")
+    cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+#[tauri::command]
+fn saved_file_open_supported() -> bool {
+    cfg!(any(target_os = "android", target_os = "ios"))
 }
 
 #[tauri::command]
 fn read_aloud_supported() -> bool {
-    cfg!(target_os = "ios")
+    cfg!(any(target_os = "android", target_os = "ios"))
 }
 
 #[tauri::command]
@@ -477,7 +483,7 @@ async fn read_aloud_start(
     text: String,
     language: String,
 ) -> Result<(), String> {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         use tauri_plugin_stt::SttExt;
         if text.trim().is_empty() || text.len() > 128_000 || language.len() > 60 {
@@ -488,7 +494,7 @@ async fn read_aloud_start(
             .await
             .map_err(|error| error.to_string())
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (app, sequence, text, language);
         Err("Lecture vocale native indisponible.".into())
@@ -497,7 +503,7 @@ async fn read_aloud_start(
 
 #[tauri::command]
 async fn read_aloud_stop(app: tauri::AppHandle, sequence: u64) -> Result<(), String> {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         use tauri_plugin_stt::SttExt;
         app.stt()
@@ -505,7 +511,7 @@ async fn read_aloud_stop(app: tauri::AppHandle, sequence: u64) -> Result<(), Str
             .await
             .map_err(|error| error.to_string())
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (app, sequence);
         Ok(())
@@ -555,10 +561,12 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default());
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     let builder = builder
         .plugin(tauri_plugin_stt::init())
-        .plugin(tauri_plugin_file_preview::init());
+        .plugin(tauri_plugin_file_preview::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_barcode_scanner::init());
     builder
         .invoke_handler(tauri::generate_handler![
             connect,
@@ -579,9 +587,14 @@ pub fn run() {
             upload_finish,
             upload_cancel,
             speech_supported,
+            saved_file_open_supported,
             read_aloud_supported,
             read_aloud_start,
             read_aloud_stop,
+            ide_link::ide_link_request,
+            ide_link::ide_link_vault_read,
+            ide_link::ide_link_vault_write,
+            ide_link::ide_link_vault_delete,
             migration_host::migration_schedule,
             migration_host::migration_assert,
             migration_host::migration_mark_writes,

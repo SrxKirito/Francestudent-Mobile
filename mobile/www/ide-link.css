@@ -135,3 +135,12 @@
 #france-ide.ide-control [data-compose] textarea { min-height:64px; }
 @media (max-width:390px) { #france-ide.ide-control > header { padding:12px; } #france-ide.ide-control .ide-remote-controls button { font-size:11px; } #france-ide.ide-control .ide-entry-user { margin-left:6%; } }
 @media (prefers-reduced-motion:reduce) { #france-ide.ide-control [role=tab] { transition:none; } }
+
+/* Android : barre d'actions sur une seule rangée, bulles utilisateur collées à droite. */
+#france-ide.ide-control .ide-composer-bar { flex-wrap:nowrap; min-width:0; }
+#france-ide.ide-control .ide-composer-bar > :is(button,select) { min-width:0; }
+#france-ide.ide-control .ide-composer-bar > :is(select,[data-model-settings],[data-open-tools]) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:0 1 auto; }
+#france-ide.ide-control .ide-composer-bar > .ide-composer-spacer { flex:1 1 0; min-width:0; }
+#france-ide.ide-control .ide-composer-bar > .ide-send { flex:0 0 46px; }
+#france-ide.ide-control .ide-entry-user { margin-left:auto; margin-right:0; max-width:85%; width:fit-content; align-self:flex-end; }
+@media (max-width:390px) { #france-ide.ide-control .ide-entry-user { margin-left:auto; max-width:90%; } }

@@ -25,6 +25,8 @@ tokio = { version = "1", features = ["sync", "macros"] }
 tokio-stream = "0.1"
 uuid = { version = "1", features = ["serde"] }
 
-[target.'cfg(target_os = "ios")'.dependencies]
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-stt = { path = "../vendor/tauri-plugin-stt" }
 tauri-plugin-file-preview = { path = "../vendor/tauri-plugin-file-preview" }
+tauri-plugin-notification = "2"
+tauri-plugin-barcode-scanner = "2"

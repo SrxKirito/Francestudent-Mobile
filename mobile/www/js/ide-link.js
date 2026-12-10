@@ -3,6 +3,9 @@
 // Session bearers stay in memory; optional durable credentials use IDELinkVault.
 // Closing the panel pauses polling without submitting another task to the model.
 let franceIDESession = null;
+
+// Libellé neutre de l'appareil pour les messages (iPhone ou téléphone Android).
+function ideLinkDevice() { return window.Capacitor?.getPlatform?.() === "ios" ? "cet iPhone" : "ce téléphone"; }
 // Un brouillon reste en mémoire lors de la fermeture du panneau, jamais sur disque.
 let franceIDEDraft = "", franceIDESelectedGroups = null;
 const FRANCE_IDE_PRESETS = { code: ["files", "terminal", "skills"], explore: ["web", "skills"] };
@@ -111,7 +114,9 @@ function setupFranceIDE(dialog) {
         form.append(node("p", item.question || item.prefix || "Confirmation demandée"));
         if (item.question && item.prefix) form.append(node("pre", item.prefix));
         const answer = value => action("/api/prompt", { id: item.id, answer: value });
-        if (["confirm", "command"].includes(item.kind)) {
+        if (item.kind === "info") {
+   form.append(node("p", "Réponds sur l’ordinateur, ou tape /telephone autoriser dans FS-CLI pour valider depuis ce téléphone.", "ide-tools-note"));
+ } else if (["confirm", "command"].includes(item.kind)) {
           button(form, "Autoriser", () => answer("o")); button(form, "Refuser", () => answer("n"));
         } else {
           for (const option of item.options || []) {
@@ -227,16 +232,16 @@ function setupFranceIDE(dialog) {
     const credentials = parsed.ticket ? { ticket: parsed.ticket } : { pin: find("[data-pin]").value };
     if (!parsed.ticket && !/^[0-9]{6}$/.test(credentials.pin)) throw new Error("Saisis le PIN à six chiffres affiché dans l’IDE.");
     const canRemember = typeof ideLinkVault === "function" && Boolean(ideLinkVault()?.save) && Boolean(globalThis.crypto?.subtle);
-    const result = await franceIDECall(session, "/api/pair", { ...credentials, remember: canRemember, deviceName: /iPhone|iPad/.test(navigator.userAgent) ? "iPhone / iPad" : "App FranceStudent" });
+    const result = await franceIDECall(session, "/api/pair", { ...credentials, remember: canRemember, deviceName: /iPhone|iPad/.test(navigator.userAgent) ? "iPhone / iPad" : window.Capacitor?.getPlatform?.() === "android" ? "Android" : "App FranceStudent" });
     if (closed || version !== viewVersion) return;
     let remembered = false, rememberFailure = "";
     if (result.remembered && canRemember) { try { await saveRememberedLink(result.remembered, { guard: () => !closed && version === viewVersion }); remembered = true; } catch (error) { rememberFailure = error.message; } }
     else if (typeof forgetRememberedLink === "function") { try { await forgetRememberedLink(); } catch (error) { rememberFailure = error.message; } }
     if (closed || version !== viewVersion) return;
     franceIDEDraft = ""; franceIDESelectedGroups = null; composerText.value = ""; selectedGroups = [...FRANCE_IDE_PRESETS.code]; catalogSignature = "";
-    franceIDESession = { ...session, token: result.token, remembered, rememberWarning: rememberFailure ? rememberFailure + " La connexion actuelle reste temporaire sur cet iPhone." : "" }; viewVersion++; revision = "";
+    franceIDESession = { ...session, token: result.token, remembered, rememberWarning: rememberFailure ? rememberFailure + " La connexion actuelle reste temporaire sur " + ideLinkDevice() + "." : "" }; viewVersion++; revision = "";
     address.value = ""; find("[data-pin]").value = ""; showSession(); await refresh(); if (timer === null && !closed && franceIDESession) timer = setTimeout(tick, 1500);
-    if (rememberFailure) display(rememberFailure + " La connexion actuelle reste temporaire sur cet iPhone.");
+    if (rememberFailure) display(rememberFailure + " La connexion actuelle reste temporaire sur " + ideLinkDevice() + ".");
   }
   pair.onsubmit = async event => { event.preventDefault(); const submit = pair.querySelector('button[type="submit"]'); submit.disabled = true; try { await associate(address.value); } catch (error) { display(error.message); } finally { submit.disabled = false; } };
   find("[data-scan]").onclick = async event => {
@@ -303,7 +308,7 @@ function setupFranceIDE(dialog) {
   find("[data-interrupt]").onclick = () => action("/api/queue", { action: "interrupt" });
   find("[data-disconnect]").onclick = async () => { if (await action("/api/disconnect")) { try { if (typeof forgetRememberedLink === "function") await forgetRememberedLink(); } catch (error) { display(error.message); } franceIDEDraft = ""; franceIDESelectedGroups = null; composerText.value = ""; expire(); display("Appareil déconnecté. Son accès a été révoqué."); } };
   find("[data-reconnect]").onclick = async () => { reconnectAfter = 0; reconnectFailures = 0; await refresh(); if (timer === null && !closed && (franceIDESession || savedComputer())) timer = setTimeout(tick, 15000); };
-  find("[data-forget-local]").onclick = async () => { try { await forgetRememberedLink(); expire(); display("Association retirée du coffre de cet iPhone."); } catch (error) { display(error.message); } };
+  find("[data-forget-local]").onclick = async () => { try { await forgetRememberedLink(); expire(); display("Association retirée du coffre de " + ideLinkDevice() + "."); } catch (error) { display(error.message); } };
   find("[data-compose]").onsubmit = async event => {
     event.preventDefault(); const form = event.currentTarget, submit = form.querySelector('button[type="submit"]'); submit.disabled = true;
     try {

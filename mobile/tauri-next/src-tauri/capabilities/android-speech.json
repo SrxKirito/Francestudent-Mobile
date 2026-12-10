@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "android-speech",
+  "description": "Dictée vocale Android déclenchée par l’utilisateur",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": ["stt:allow-is-available", "stt:allow-check-permission", "stt:allow-request-permission", "stt:allow-start-listening", "stt:allow-stop-listening", "stt:allow-register-listener", "stt:allow-remove-listener"]
+}

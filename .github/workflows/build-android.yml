@@ -10,6 +10,7 @@ on:
       - 'mobile/capacitor.config.json'
       - 'mobile/scripts/copy-powerpoint.cjs'
       - 'mobile/scripts/prepare-android.cjs'
+      - 'mobile/ios/App/App/Assets.xcassets/**'
       - 'mobile/test-ide-link*.cjs'
       - '.github/workflows/build-android.yml'
 permissions:

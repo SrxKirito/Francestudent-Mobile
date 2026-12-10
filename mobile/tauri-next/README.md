@@ -22,6 +22,14 @@ pas une preuve de parité fonctionnelle.
 - Les rendus interactifs privilégient les gestes. Les commandes secondaires sont regroupées sous « … ».
 - Le chat conserve la dictée et retire la conversation vocale, la lecture à voix haute et les actions d’enregistrement, d’ouverture dans l’éditeur et de mémorisation du message.
 
+## Préversion Android Tauri
+
+Le workflow manuel `.github/workflows/tauri-android-publish.yml` génère un APK ARM64 de test sans publication par défaut. Il utilise l’identifiant `org.francestudent.mobile.next`, distinct de celui de Capacitor. Ne désinstalle pas Capacitor pour essayer la préversion.
+
+La dictée requiert une autorisation microphone et un service de reconnaissance Android. Les notifications de fin de réponse (Réglages → Notifications) utilisent `tauri-plugin-notification` : l'autorisation Android est demandée seulement au clic sur « Activer les notifications », et la notification n'est envoyée que si l'app est en arrière-plan. Pas encore validé sur téléphone. La lecture des réponses utilise le moteur de synthèse du téléphone. Les fichiers sont exportés avec le sélecteur système, et leur ouverture nécessite une application compatible. Sur téléphone, vérifier la permission accordée et refusée, l’arrêt de la dictée et de la lecture, puis l’export, son annulation et la réouverture d’un fichier enregistré. Vérifier également la connexion, la reprise de session, le streaming et les pièces jointes. La validation Web ne couvre pas ces comportements natifs.
+
+La reprise des données Capacitor n’est pas automatique. Le workflow de transition qui produit une application avec export `.fsbackup` ne cible actuellement que l’iPhone.
+
 ## Reprise des données de l'ancienne application
 
 Le côté **import** est en place. Dans **Compte → Données de l'ancienne

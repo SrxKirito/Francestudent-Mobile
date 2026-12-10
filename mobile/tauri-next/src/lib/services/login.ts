@@ -7,7 +7,7 @@ import { AuthError } from "./auth.ts";
 // Les requêtes passent par la commande Rust `legacy_login`, qui impose la liste des hôtes autorisés.
 
 const MAX_REDIRECTS = 15;
-const MAX_PAGE_STEPS = 6;
+const MAX_PAGE_STEPS = 8;
 const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
 const VISIBLE_TEXT_TYPES = ["text", "email", "tel", ""];
 const SKIPPED_TYPES = ["password", "submit", "button", "image", "file", "reset"];
@@ -28,6 +28,11 @@ export interface PageButton {
   label: string;
 }
 
+export interface PageLink {
+  href: string;
+  label: string;
+}
+
 export interface PageForm {
   action: string;
   method: string;
@@ -44,6 +49,8 @@ export interface PageInfo {
   /** Texte visible de la page (sans script ni style), espaces normalisés. */
   text: string;
   title: string;
+  /** Liens de la page (adresse absolue + texte) ; absent chez les anciens lecteurs et dans les faux de test. */
+  links?: PageLink[];
 }
 
 export interface LoginDeps {
@@ -233,6 +240,51 @@ function findConsentForm(forms: PageForm[]): { form: PageForm; body: URLSearchPa
   return null;
 }
 
+const ACCOUNT_CHOOSER = /choisissez (?:votre|un) compte|choisir (?:votre|un) compte|s[ée]lectionnez (?:votre|un) compte|choose (?:your |an? )?account|select (?:your |an? )?account/i;
+const NOT_AN_ACCOUNT = /cr[ée]er|nouveau|ajouter|d[ée]connexion|d[ée]connecter|retour|annuler|create|new account|add|log ?out|sign ?out|cancel|back/i;
+
+type AccountChoice =
+  | { kind: "form"; form: PageForm; body: URLSearchParams; label: string }
+  | { kind: "link"; url: string; label: string };
+
+/**
+ * WHMCS 8 affiche « Choisissez votre compte » quand l'utilisateur est lié à plusieurs comptes clients.
+ * Le site n'a pas de page de test publique : on accepte un formulaire (un bouton par compte) ou un lien par compte,
+ * et on ignore les actions qui ne choisissent pas de compte (créer, retour, déconnexion).
+ */
+export function findAccountChoices(page: PageInfo): AccountChoice[] {
+  if (!ACCOUNT_CHOOSER.test(page.title + " " + page.text.slice(0, 400))) return [];
+  const choices: AccountChoice[] = [];
+  for (const form of page.forms) {
+    if (form.fields.some(f => f.type === "password" || (VISIBLE_TEXT_TYPES.includes(f.type) && f.name && !f.disabled))) continue;
+    const submitters = [
+      ...form.fields.filter(f => f.type === "submit").map(f => ({ name: f.name, value: f.value, label: f.value })),
+      ...form.buttons.filter(b => b.type === "submit").map(b => ({ name: b.name, value: b.value, label: b.label }))
+    ];
+    if (!submitters.length) {
+      choices.push({ kind: "form", form, body: formBody(form, []), label: form.action });
+      continue;
+    }
+    for (const submitter of submitters) {
+      if (NOT_AN_ACCOUNT.test(submitter.label + " " + submitter.name)) continue;
+      const body = formBody(form, []);
+      if (submitter.name) body.set(submitter.name, submitter.value);
+      choices.push({ kind: "form", form, body, label: submitter.label || submitter.value || form.action });
+    }
+  }
+  for (const link of page.links ?? []) {
+    if (!/(?:account|compte)s?[\/_-]?(?:select|switch|choose|\d)|(?:select|switch|choose)[\/_-]?(?:account|compte)/i.test(link.href) || NOT_AN_ACCOUNT.test(link.label + " " + link.href)) continue;
+    choices.push({ kind: "link", url: link.href, label: link.label });
+  }
+  return choices;
+}
+
+function describePage(page: PageInfo): string {
+  const forms = page.forms.map(form => form.method + " " + new URL(form.action).pathname + " [" + form.buttons.map(b => b.label).join(" | ") + "]");
+  const links = (page.links ?? []).slice(0, 6).map(link => link.label + " → " + link.href);
+  return [forms.length ? "formulaires : " + forms.join(" ; ") : "", links.length ? "liens : " + links.join(" ; ") : ""].filter(Boolean).join(" — ").slice(0, 400);
+}
+
 function checkPage(response: PageResponse): void {
   const blocked = headerText(response.headers, "cf-mitigated") === "challenge" ||
     ([403, 429, 503].includes(response.status) && /just a moment|cf-chl|attention required|cloudflare/i.test(response.body));
@@ -270,6 +322,7 @@ export async function loginWithPassword(deps: LoginDeps, email: string, password
   const authorizeUrl = await startOAuth(session);
   let response = await followRedirects(session, await session.request(authorizeUrl), stop);
   let submitted = false;
+  let accountSteps = 0;
 
   for (let step = 0; step < MAX_PAGE_STEPS && !stop(); step++) {
     checkPage(response);
@@ -290,6 +343,19 @@ export async function loginWithPassword(deps: LoginDeps, email: string, password
 
     if (submitted && TWO_FACTOR.test(page.text)) {
       throw new AuthError("Double authentification requise : non prise en charge. Utilise le cookie de session.");
+    }
+
+    const choices = findAccountChoices(page);
+    if (choices.length && accountSteps++ < 2) {
+      // Plusieurs comptes clients : on prend le premier de la liste (le compte principal est présenté en premier).
+      const choice = choices[0];
+      response = choice.kind === "form"
+        ? await submitForm(session, choice.form, choice.body, response.url, stop)
+        : await followRedirects(session, await session.request(choice.url, { referer: response.url }), stop);
+      continue;
+    }
+    if (ACCOUNT_CHOOSER.test(page.title + " " + page.text.slice(0, 400))) {
+      throw new AuthError("Choix du compte client impossible automatiquement (" + describePage(page) + "). Utilise le cookie de session.");
     }
 
     const consent = findConsentForm(page.forms);

@@ -202,14 +202,14 @@ function renderLibrarySettings() {
     const selected=Number(choice.dataset.libraryColumns)===(store.libraryColumns||3);
     choice.setAttribute('aria-checked',String(selected));choice.tabIndex=selected?0:-1;
   }
-  if(button){button.textContent=store.completionNotifications?'Désactiver les notifications':'Activer les notifications';button.disabled=window.Capacitor?.getPlatform?.()!=='ios';}
+  if(button){button.textContent=store.completionNotifications?'Désactiver les notifications':'Activer les notifications';button.disabled=!['ios','android'].includes(window.Capacitor?.getPlatform?.());}
 }
 async function toggleCompletionNotifications() {
   const button=$('completion-notifications'),status=$('completion-notifications-status');button.disabled=true;
   try{
     const result=await window.Capacitor.Plugins.ChatStream.configureNotifications({enabled:!store.completionNotifications});
     store.completionNotifications=result.enabled===true;saveStore();
-    status.textContent=result.enabled?'Notifications locales activées en arrière-plan.':'Notifications désactivées. Si nécessaire, autorise-les dans les réglages iOS.';
+    status.textContent=result.enabled?'Notifications locales activées en arrière-plan.':'Notifications désactivées. Si nécessaire, autorise-les dans les réglages du téléphone.';
   }catch(error){status.textContent=error.message;}finally{renderLibrarySettings();}
 }
 

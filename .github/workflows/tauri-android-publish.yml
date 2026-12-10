@@ -1,0 +1,205 @@
+# .github/workflows/tauri-android-publish.yml
+# Copier dans .github/workflows/. Actions → Préversion Tauri Android → Run workflow.
+# Par défaut : APK ARM64 à télécharger comme artefact, aucune publication.
+# Publication : sélectionner publish et saisir PUBLIER.
+# Configurer un environnement GitHub `tauri-android-preview` avec approbation
+# et restriction aux branches autorisées. Y définir les secrets :
+#   ANDROID_PREVIEW_KEYSTORE_B64    fichier PKCS#12 encodé en base64
+#   ANDROID_PREVIEW_STORE_PASSWORD mot de passe du fichier PKCS#12
+#   ANDROID_PREVIEW_KEY_ALIAS      alias de la clé
+# Et la variable ANDROID_PREVIEW_CERT_SHA256 : empreinte du certificat, 64 hex.
+# Garder et sauvegarder cette clé de préversion ; ne pas utiliser la clé Capacitor.
+# Une installation issue du dry-run (clé temporaire) ne peut pas être mise à
+# jour en place avec l'APK publié. Exporter les données avant toute désinstallation.
+# Sur téléphone, vérifier démarrage, connexion, relance, streaming et fichiers.
+# Sur téléphone, vérifier également la dictée : autoriser, refuser, puis réessayer.
+name: Préversion Tauri Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publier l'APK en pré-release GitHub
+        type: boolean
+        default: false
+      confirmation:
+        description: Saisir PUBLIER pour autoriser la publication
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tauri-android-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ANDROID_BUILD_TOOLS: '37.0.0'
+  ANDROID_PREVIEW_ID: org.francestudent.mobile.next
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile/tauri-next
+    steps:
+      - name: Valider la demande
+        working-directory: ${{ github.workspace }}
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          if [[ "$PUBLISH" == true && "$CONFIRMATION" != PUBLIER ]]; then
+            echo 'Publication demandée sans la confirmation PUBLIER.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/tauri-next/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;29.0.14206865'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Installer et tester le client
+        run: |
+          npm ci
+          npm test
+          npm run check
+          cargo test --locked --manifest-path ../tauri-api/Cargo.toml
+      - name: Initialiser et construire l'APK ARM64
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          export ANDROID_NDK_HOME="$NDK_HOME"
+          test -d "$NDK_HOME/toolchains/llvm"
+          test "$(node -p 'require("./src-tauri/tauri.conf.json").identifier')" = "$ANDROID_PREVIEW_ID"
+          config=$(printf '{"productName":"France Student Preview","bundle":{"android":{"versionCode":%s}}}' "$GITHUB_RUN_NUMBER")
+          npm run tauri -- android init --ci --skip-targets-install --config "$config"
+          node scripts/android-native.cjs
+          npm run tauri -- icon ../ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
+          npm run tauri -- android build --ci --apk --target aarch64 --config "$config"
+      - name: Vérifier l'identité, la version et la bibliothèque ARM64
+        run: |
+          mapfile -d '' -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -print0)
+          if [[ ${#apks[@]} != 1 ]]; then
+            printf 'Un seul APK est attendu ; %s trouvé(s).\n' "${#apks[@]}" >&2
+            printf '%s\n' "${apks[@]}"
+            exit 1
+          fi
+          apk=${apks[0]}
+          tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          badging=$("$tools/aapt2" dump badging "$apk")
+          package_line=$(sed -n '/^package: /p' <<< "$badging")
+          [[ "$package_line" == "package: name='$ANDROID_PREVIEW_ID' versionCode='$GITHUB_RUN_NUMBER' "* ]]
+          if grep -q '^application-debuggable' <<< "$badging"; then exit 1; fi
+          unzip -Z -1 "$apk" > "$RUNNER_TEMP/tauri-apk-files.txt"
+          grep -Fx 'lib/arm64-v8a/libfrancestudent_mobile_lib.so' "$RUNNER_TEMP/tauri-apk-files.txt"
+          git diff --exit-code HEAD -- ':/source.json'
+          mkdir -p "$RUNNER_TEMP/android-unsigned"
+          "$tools/zipalign" -P 16 -f 4 "$apk" "$RUNNER_TEMP/android-unsigned/preview-unsigned.apk"
+      - name: Signer l'APK de test avec une clé temporaire
+        if: ${{ !inputs.publish }}
+        run: |
+          tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          store="$RUNNER_TEMP/ephemeral-preview.p12"
+          trap 'rm -f -- "$store"' EXIT
+          keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$store" \
+            -storepass android -alias test-preview -keyalg RSA -keysize 2048 \
+            -validity 365 -dname 'CN=France Student Android Test'
+          mkdir -p "$RUNNER_TEMP/android-test"
+          apk="$RUNNER_TEMP/android-test/FranceStudent-Tauri-Android-test-arm64.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias test-preview \
+            --ks-pass pass:android --out "$apk" "$RUNNER_TEMP/android-unsigned/preview-unsigned.apk"
+          "$tools/apksigner" verify --verbose "$apk"
+      - name: Conserver l'APK de test
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: FranceStudent-Tauri-Android-test-arm64
+          path: ${{ runner.temp }}/android-test/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Transmettre l'APK non signé au job de publication
+        if: ${{ inputs.publish && inputs.confirmation == 'PUBLIER' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-android-preview-unsigned
+          path: ${{ runner.temp }}/android-unsigned/preview-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: ${{ inputs.publish && inputs.confirmation == 'PUBLIER' }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: tauri-android-preview
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;37.0.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: tauri-android-preview-unsigned
+          path: ${{ runner.temp }}/android-unsigned
+      - name: Signer et vérifier l'APK de préversion
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_PREVIEW_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_PREVIEW_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_PREVIEW_KEY_ALIAS }}
+          EXPECTED_CERT: ${{ vars.ANDROID_PREVIEW_CERT_SHA256 }}
+        run: |
+          : "${KEYSTORE_B64:?Keystore de préversion manquant}"
+          : "${STORE_PASSWORD:?Mot de passe du keystore manquant}"
+          : "${KEY_ALIAS:?Alias de la clé manquant}"
+          if ! [[ "$EXPECTED_CERT" =~ ^[[:xdigit:]]{64}$ ]]; then
+            echo 'Empreinte SHA-256 du certificat de préversion invalide.' >&2
+            exit 1
+          fi
+          umask 077
+          store=$(mktemp "$RUNNER_TEMP/preview-keystore.XXXXXX")
+          trap 'rm -f -- "$store"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$store"
+          unset KEYSTORE_B64
+          tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          apk="$RUNNER_TEMP/FranceStudent-Tauri-Android-arm64.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --out "$apk" "$RUNNER_TEMP/android-unsigned/preview-unsigned.apk"
+          info=$("$tools/apksigner" verify --verbose --print-certs "$apk")
+          mapfile -t digests < <(sed -n 's/^Signer #[0-9][0-9]* certificate SHA-256 digest: //p' <<< "$info")
+          [[ ${#digests[@]} == 1 && ${digests[0],,} == "${EXPECTED_CERT,,}" ]]
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          (cd "$RUNNER_TEMP" && sha256sum FranceStudent-Tauri-Android-arm64.apk > SHA256SUMS.txt)
+      - name: Créer une pré-release Android distincte
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="tauri-android-preview-$GITHUB_RUN_NUMBER"
+          gh release create "$tag" \
+            "$RUNNER_TEMP/FranceStudent-Tauri-Android-arm64.apk" "$RUNNER_TEMP/SHA256SUMS.txt" \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "France Student Tauri Android — Préversion $GITHUB_RUN_NUMBER" \
+            --notes 'APK ARM64 à installer manuellement. Préversion séparée de Capacitor ; aucune migration automatique des données.'

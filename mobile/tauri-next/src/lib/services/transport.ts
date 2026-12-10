@@ -123,5 +123,6 @@ export const native = {
   readAloudSupported: () => invoke<boolean>("read_aloud_supported").catch(() => false),
   readAloudStart: (sequence: number, text: string, language: string) => invoke<void>("read_aloud_start", { sequence, text, language }),
   readAloudStop: (sequence: number) => invoke<void>("read_aloud_stop", { sequence }),
+  savedFileOpenSupported: () => invoke<boolean>("saved_file_open_supported").catch(() => false),
   openSavedFile: (path: string) => invoke("plugin:file-preview|open", { path })
 };

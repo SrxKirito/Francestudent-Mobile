@@ -30,6 +30,8 @@
   import LocalMemoryPanel from "./LocalMemoryPanel.svelte";
   import { createNativeChatEngine } from "../lib/services/native-chat.ts";
   import { createNativeRequest } from "../lib/services/native-chat-network.ts";
+  import { createCompletionNotifier } from "../lib/services/completion-notifier.ts";
+  import { franceIdeAvailable, franceIdeClient, franceIdeScanner } from "../lib/services/france-ide-runtime.ts";
   import { createNativeConversations } from "../lib/services/native-conversations.ts";
   import { createNativeFiles } from "../lib/services/native-files.ts";
   import { createNativeShell, loadAgentCatalog } from "../lib/services/native-shell.ts";
@@ -68,6 +70,7 @@
   const avatarSrc = $derived(store.avatar && store.avatar !== "image.png" ? store.avatar : logo);
   let projects = $state.raw<{ editId?: string; target?: { id: string; projectId: string | null } } | null>(null);
   let libraryOpen = $state(false);
+  let franceIdeOpen = $state(false);
   let settings = $state.raw<SettingsStore | null>(null);
   let chatMemory = $state.raw<ChatMemory | null>(null);
   let preview = $state.raw<PreviewFile | null>(null);
@@ -112,7 +115,8 @@
     const signal = lifetime.signal;
     const api = createRuntimeApiClient(sessionTokens);
     const request = createNativeRequest(sessionTokens);
-    const local = createStorageSettings(storage);
+    const notifier = createCompletionNotifier();
+    const local = createStorageSettings(storage, undefined, notifier);
     const accountLocal = createStorageAccount(storage);
     const cachedEmail = accountLocal.read().profile.email;
     const ownerBindingKey = STORE_KEY + ":account-owner";
@@ -132,7 +136,8 @@
     const previewStorage = createPreviewStorage(window.indexedDB);
     const engine = createNativeChatEngine({
       api, tokens: sessionTokens, repository, local, memory, agents: () => agents, files, previewStorage, openPreview,
-      noteUploaded: data => workspace.noteUploaded(data)
+      noteUploaded: data => workspace.noteUploaded(data),
+      notifyCompletion: title => notifier.notify(title)
     });
     const workspace = createNativeWorkspaceEngine({
       api, repository, local, files, previewStorage, openPreview,
@@ -312,6 +317,12 @@
     projects = { target };
   }
 
+  function openFranceIde() {
+    store.closeMenus();
+    if (!store.wide) store.drawerOpen = false;
+    franceIdeOpen = true;
+  }
+
   function openLibrary() {
     if (!settings?.workspace || !settings.api) return;
     store.closeMenus();
@@ -377,7 +388,8 @@
       if (!target.closest(open ? "#sidebar, #overlay" : "#messages, .chat-pane .topbar")) return;
       if (!open && target.closest("button, a")) return;
       const touch = event.touches[0];
-      if (!open && touch.clientX < 14) return;
+      // Bord de l'écran : réservé au geste système (iOS) ; sous Android, MainActivity le rend à l'app (voir android-native.cjs)
+      if (!open && touch.clientX < 14 && !/Android/i.test(navigator.userAgent)) return;
       const width = app.querySelector("#sidebar")?.getBoundingClientRect().width;
       if (!width) return;
       drag = { id: touch.identifier, x: touch.clientX, y: touch.clientY, width, open,
@@ -466,6 +478,7 @@
       onnewchat={() => store.newChat()}
       onprojects={() => legacyChat ? store.projects() : openProjects()}
       onlibrary={() => legacyChat ? store.library() : openLibrary()}
+      onfranceide={!legacyChat && franceIdeAvailable() ? openFranceIde : undefined}
       onprojectsettings={() => legacyChat ? store.projectSettings() : openProjects(true)}
       onleaveproject={() => store.leaveProject()}
       onsettings={() => legacyChat ? store.settings() : openSettings()}
@@ -509,6 +522,13 @@
         onconfirm={text => chat.confirm(text)} onclose={() => { projects = null; }} />
     {:catch}
       <p role="alert">Impossible d’ouvrir les projets.</p>
+    {/await}
+  {/if}
+  {#if franceIdeOpen}
+    {#await import("./FranceIdeDialog.svelte") then { default: FranceIdeDialog }}
+      <FranceIdeDialog client={franceIdeClient()} scanner={franceIdeScanner()} onclose={() => { franceIdeOpen = false; }} />
+    {:catch}
+      <p role="alert">Impossible d’ouvrir France IDE.</p>
     {/await}
   {/if}
   {#if libraryOpen && settings?.workspace && settings.api}

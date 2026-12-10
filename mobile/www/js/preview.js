@@ -76,7 +76,11 @@ async function previewGeneratedFile(code, lang, name) {
 }
 
 async function previewBlob(name, blob) {
-  if (window.Capacitor?.getPlatform?.() === 'ios') {
+  // iPhone : QuickLook pour tous les formats. Android : visionneuse externe, sauf images et texte
+  // que l'aperçu intégré affiche mieux (un PDF ne s'affiche pas dans l'iframe du WebView Android).
+  const platform = window.Capacitor?.getPlatform?.();
+  const nativePreview = platform === 'ios' || (platform === 'android' && !blob.type.startsWith('image/') && !blob.type.startsWith('text/'));
+  if (nativePreview) {
     try {
       const data = await blobDataUrl(blob);
       await fileSaverPlugin().preview({name, data: data.slice(data.indexOf(',')+1)});
@@ -97,7 +101,7 @@ async function previewBlob(name, blob) {
     const frame = document.createElement('iframe'); frame.src=url; frame.title=name; overlay.append(frame);
   } else {
     const content = document.createElement('pre');
-    content.textContent = blob.type.startsWith('text/') || /\.(txt|md|json|csv|js|py|html|css)$/i.test(name) ? await blob.text() : 'L’aperçu de ce format nécessite la version iPhone. Tu peux télécharger le document pour l’ouvrir dans une application compatible.';
+    content.textContent = blob.type.startsWith('text/') || /\.(txt|md|json|csv|js|py|html|css)$/i.test(name) ? await blob.text() : 'L’aperçu de ce format nécessite une application compatible installée sur ce téléphone. Tu peux télécharger le document pour l’ouvrir dans une application compatible.';
     overlay.append(content);
   }
   const footer = document.createElement('footer');
