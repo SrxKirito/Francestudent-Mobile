@@ -10,3 +10,8 @@ ios/DerivedData/
 *.p12
 *.mobileprovision
 .DS_Store
+# Sources des plugins Tauri vendorises (le motif android/ ci-dessus les masquait)
+!/tauri-next/vendor/*/android/
+/tauri-next/vendor/*/android/build/
+/tauri-next/vendor/*/android/.tauri/
+/tauri-next/vendor/*/android/.gradle/
