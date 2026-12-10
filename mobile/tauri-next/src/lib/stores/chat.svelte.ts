@@ -35,8 +35,13 @@ export interface ImportDialogInfo {
 
 const TOAST_MS = 4000;
 
+/** Ce que le chat demande à la coquille de l'app : la vraie `ShellStore`, ou celle, minimale, de France IDE. */
+export type ChatShell = Pick<ShellStore, "ready" | "agents" | "menuToggle" | "open"> & { readonly conversations: Pick<ShellStore["conversations"], "projectId" | "currentId"> };
+
 export class ChatStore {
-  readonly shell: ShellStore;
+  readonly shell: ChatShell;
+  /** `ide` : même interface, mais sans les options propres au chat France Student (web, image, étude, régénération…). */
+  variant: "chat" | "ide" = "chat";
 
   state = $state.raw<ChatState>(EMPTY_CHAT_STATE);
   live = $state.raw<LiveState>(emptyLive());
@@ -104,7 +109,7 @@ export class ChatStore {
   #sharesCtl: SharesController | null = null;
   #toastSeq = 0;
 
-  constructor(shell: ShellStore, private readonly onOpenImported?: () => void) {
+  constructor(shell: ChatShell, private readonly onOpenImported?: () => void) {
     this.shell = shell;
   }
 

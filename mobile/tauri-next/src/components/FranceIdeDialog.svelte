@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { onMount, tick as nextTick } from "svelte";
+  import { onMount, untrack } from "svelte";
+  import ChatPane from "./ChatPane.svelte";
+  import { ChatStore } from "../lib/stores/chat.svelte.ts";
+  import type { ChatShell } from "../lib/stores/chat.svelte.ts";
+  import { createIdeChatEngine, ideAgents } from "../lib/services/ide-chat-engine.ts";
   import { renderMarkdown } from "../lib/services/markdown.ts";
   import {
     FRANCE_IDE_PRESETS, REASONING_LABELS, activityTitle, checkAttachments, entryText, ideMemory, messageAuthor, modelButtonLabel, modelGroups, planMark,
@@ -20,12 +24,11 @@
   interface HistoryItem { id: string; projectId: string; title: string }
 
   let dialog: HTMLDialogElement;
-  let fileInput: HTMLInputElement | undefined = $state();
-  let scroller: HTMLElement | undefined = $state();
 
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let polling = false, reconnecting = false;
+  let catalogAsked = false;
   let revision = "", idlePolls = 0, pollFailures = 0, reconnectFailures = 0, reconnectAfter = 0;
 
   let session = $state.raw<IdeSession | null>(null);
@@ -45,28 +48,44 @@
   let queue = $state.raw<Queue>({});
   let groups = $state.raw<Group[]>([]);
   let groupsKey = "";
-  let tab = $state<"chat" | "activity">("chat");
+  let tab = $state<"chat" | "activity" | "settings">("chat");
 
-  let prompt = $state(ideMemory.draft);
   let mode = $state("agent");
-  let files = $state.raw<File[]>([]);
   let selected = $state.raw<string[]>([...(ideMemory.selectedGroups ?? FRANCE_IDE_PRESETS.code)]);
-  let toolsOpen = $state(false);
-  let sending = $state(false);
   let answers = $state<Record<string, { text: string; picked: string[] }>>({});
 
   let catalog = $state.raw<IdeCatalog | null>(null);
-  let modelsOpen = $state(false);
   let modelBusy = $state(false);
 
   type Browser = { loading: boolean; error: string; projects: HistoryProject[]; items: HistoryItem[]; reading: { id: string; title: string; project: string; entries: { type: string; text: string }[]; confirm: boolean } | null };
   let browser = $state.raw<Browser | null>(null);
 
-  const tabs = ["chat", "activity"] as const;
+  const tabs = ["chat", "activity", "settings"] as const;
+  const TAB_LABELS = { chat: "Conversation", activity: "Activité", settings: "Réglages" } as const;
   const activeCount = $derived(queue.tasks?.filter(task => ["pending", "running", "steering"].includes(task.status)).length ?? 0);
   const canInterrupt = $derived(Boolean(queue.busy || queue.canSteer || queue.tasks?.some(task => task.status === "running")));
   const toolsLabel = $derived(`Outils · ${selected.length}`);
 
+  // Conversation : mêmes composants que le chat France Student (ChatPane), alimentés par l'agent de l'ordinateur.
+  const engine = createIdeChatEngine({
+    submit: sendToComputer,
+    interrupt: async () => { await action("/api/queue", { action: "interrupt" }); },
+    selectModel: id => pickModel(id)
+  }, () => { chat.live = engine.live(); });
+  const shell: ChatShell = {
+    ready: true,
+    get agents() { return ideAgents(catalog); },
+    menuToggle: () => { tab = "settings"; },
+    open: () => {},
+    conversations: { projectId: null, currentId: null }
+  };
+  const chat = new ChatStore(shell);
+  chat.variant = "ide";
+  chat.connect(engine);
+  $effect(() => {
+    const next = { title: project, entries: messages, busy: canInterrupt, agentId: catalog?.modelId ?? null };
+    untrack(() => engine.update(next));
+  });
   onMount(() => {
     dialog.showModal();
     session = client.session;
@@ -79,10 +98,18 @@
     document.addEventListener("visibilitychange", visibility);
     return () => {
       closed = true;
+      chat.disconnect();
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibility);
       if (scanning) void scanner.cancel();
     };
+  });
+
+  // Pendant le scan, la caméra est dessinée DERRIÈRE la fenêtre : toute la page (pas seulement la boîte) doit être transparente.
+  $effect(() => {
+    const on = scanning;
+    document.documentElement.classList.toggle("ide-scanning", on);
+    return () => document.documentElement.classList.remove("ide-scanning");
   });
 
   const now = () => performance.now();
@@ -100,7 +127,7 @@
     revision = ""; groupsKey = "";
     messages = []; activity = []; plan = null; pending = []; queue = {}; groups = [];
     project = "Ton agent sur l’ordinateur";
-    catalog = null; modelsOpen = false; browser = null;
+    catalog = null; catalogAsked = false; browser = null;
   }
   function expire() { client.expire(); session = null; reset(); savedName = client.links.current?.name ?? null; }
 
@@ -145,7 +172,7 @@
 
   async function apply(data: any) {
     project = data.session?.project || "Ordinateur connecté";
-    const follow = scroller ? scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 70 : true;
+
     const split = splitEntries(data);
     messages = split.messages;
     activity = split.activity;
@@ -159,8 +186,7 @@
       selected = selected.filter(id => groups.some(group => group.id === id));
       ideMemory.selectedGroups = [...selected];
     }
-    await nextTick();
-    if (follow && scroller) scroller.scrollTop = scroller.scrollHeight;
+    if (!catalogAsked) { catalogAsked = true; void loadCatalog().catch(() => { catalogAsked = false; }); }
   }
 
   async function action(route: string, payload?: unknown): Promise<boolean> {
@@ -192,7 +218,7 @@
     if (closed) return;
     const opened = await client.pair(value, pin);
     if (closed || !opened) return;
-    session = opened; address = ""; pin = ""; reset(); prompt = ""; selected = [...FRANCE_IDE_PRESETS.code];
+    session = opened; address = ""; pin = ""; reset(); selected = [...FRANCE_IDE_PRESETS.code];
     savedName = client.links.current?.name ?? null;
     await refresh();
     arm();
@@ -227,21 +253,21 @@
   async function disconnect() {
     if (!(await action("/api/disconnect"))) return;
     try { await client.links.forget(); } catch (error) { status = errorMessage(error); }
-    ideMemory.draft = ""; ideMemory.selectedGroups = null; prompt = "";
+    ideMemory.draft = ""; ideMemory.selectedGroups = null;
     expire();
     status = "Appareil déconnecté. Son accès a été révoqué.";
   }
 
   // ── Modèle et réflexion ───────────────────────────────────────────────────────────────────────────────────────────
   async function loadCatalog() { catalog = await ide({ action: "catalog" }); }
-  async function openModels() { modelsOpen = true; try { await loadCatalog(); } catch (error) { status = errorMessage(error); } }
-  async function changeModel(event: Event) {
-    const id = Number((event.target as HTMLSelectElement).value);
+
+  async function pickModel(id: number | string) {
     modelBusy = true;
     try { await ide({ action: "model", id }); await loadCatalog(); status = "Modèle modifié sur l’ordinateur."; }
-    catch (error) { status = errorMessage(error); await loadCatalog().catch(() => {}); }
+    catch (error) { status = errorMessage(error); chat.toast(status, true); await loadCatalog().catch(() => {}); }
     finally { modelBusy = false; }
   }
+  async function changeModel(event: Event) { await pickModel(Number((event.target as HTMLSelectElement).value)); }
   async function changeReasoning(event: Event) {
     const level = (event.target as HTMLSelectElement).value;
     modelBusy = true;
@@ -298,29 +324,14 @@
     return ids.length === selected.length && ids.every(id => selected.includes(id));
   }
 
-  function addFiles(event: Event) {
-    const input = event.target as HTMLInputElement;
-    const next = [...files, ...Array.from(input.files ?? [])];
-    try { checkAttachments(next); files = next; } catch (error) { status = errorMessage(error); }
-    input.value = "";
-  }
-
-  async function submitTask(event: SubmitEvent) {
-    event.preventDefault();
-    if (sending) return;
-    sending = true;
+  async function sendToComputer(text: string, sent: File[]): Promise<boolean> {
     try {
-      const submitted = prompt, sent = [...files];
       const attachments = await readAttachments(sent);
-      const body = { prompt: submitted, mode, attachments, ...(groups.length ? { toolGroups: [...selected] } : {}) };
-      if (await action("/api/tasks", body)) {
-        if (prompt === submitted) { prompt = ""; ideMemory.draft = ""; }
-        files = files.filter(file => !sent.includes(file));
-      }
-    } catch (error) { status = errorMessage(error); }
-    finally { sending = false; }
+      const ok = await action("/api/tasks", { prompt: text, mode, attachments, ...(groups.length ? { toolGroups: [...selected] } : {}) });
+      if (!ok) chat.toast(status, true);
+      return ok;
+    } catch (error) { status = errorMessage(error); chat.toast(status, true); return false; }
   }
-
   function tabKey(event: KeyboardEvent, current: typeof tabs[number]) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
@@ -376,8 +387,12 @@
     </section>
   {:else}
     <section class="control">
-      <div class="remote-controls">
-        <button type="button" class="ide-btn" onclick={openBrowser}>Projets et discussions</button>
+      <div class="navigation">
+ <div role="tablist" aria-label="Vue de la tâche">
+          {#each tabs as name (name)}
+     <button type="button" role="tab" id={"ide-tab-" + name} aria-selected={tab === name} aria-controls={"ide-" + name + "-panel"} tabindex={tab === name ? 0 : -1} onclick={() => { tab = name; }} onkeydown={event => tabKey(event, name)}>{TAB_LABELS[name]}{#if name === "settings" && activeCount}<span class="count">{activeCount}</span>{/if}</button>
+          {/each}
+ </div>
       </div>
 
       {#if browser}
@@ -410,133 +425,102 @@
         </section>
       {/if}
 
-      {#if modelsOpen}
- <section class="panel" aria-label="Modèle et réflexion">
-   <header><strong>Modèle et réflexion</strong><button type="button" class="ide-btn" onclick={() => { modelsOpen = false; }}>Fermer</button></header>
-          {#if catalog}
-     <label>Modèle
-       <select disabled={modelBusy || catalog.busy} value={String(catalog.modelId)} onchange={changeModel}>
-         {#each modelGroups(catalog) as group (group.provider)}
-    <optgroup label={group.provider}>{#each group.models as model (model.id)}<option value={model.id}>{model.name}</option>{/each}</optgroup>
+      <div id="ide-chat-panel" role="tabpanel" aria-labelledby="ide-tab-chat" class="chat-tab" hidden={tab !== "chat"}>
+          {#if plan?.steps?.length}
+     <details class="plan"><summary>Plan de travail</summary><ol>{#each plan.steps as step}<li>{planMark(step.status)} {step.step}</li>{/each}</ol></details>
+          {/if}
+        <div class="pending">
+          {#each pending as item (item.id)}
+            <form class="question" onsubmit={event => event.preventDefault()}>
+       <p>{item.question || item.prefix || "Confirmation demandée"}</p>
+              {#if item.question && item.prefix}<pre>{item.prefix}</pre>{/if}
+              {#if item.kind === "confirm" || item.kind === "command"}
+         <button type="button" class="ide-btn" onclick={() => answer(item, "o")}>Autoriser</button>
+         <button type="button" class="ide-btn" onclick={() => answer(item, "n")}>Refuser</button>
+       {:else if item.kind === "info"}
+         <p class="note">Réponds sur l’ordinateur, ou tape /telephone autoriser dans FS-CLI pour valider depuis ce téléphone.</p>
+       {:else}
+         {#each item.options ?? [] as option (option.id)}
+           <label class="choice"><input type={item.multiple ? "checkbox" : "radio"} name={"choice-" + item.id} checked={answerOf(item).picked.includes(option.id)} onchange={() => togglePick(item, option.id, !item.multiple)}><span>{option.label}{option.description ? " — " + option.description : ""}</span></label>
   {/each}
-       </select>
-     </label>
-            {#if catalog.reasoning?.levels?.length}
-       <label>Réflexion
-         <select disabled={modelBusy || catalog.busy} value={catalog.reasoning.level ?? ""} onchange={changeReasoning}>
-    {#each catalog.reasoning.levels as level}<option value={level}>{REASONING_LABELS[level] ?? level}</option>{/each}
-  </select>
-       </label>
-            {/if}
-     <p class="note">La réflexion est enregistrée sur le compte France Student.</p>
-          {:else}<p class="note">Chargement…</p>{/if}
-        </section>
-      {/if}
-
-      <div class="navigation">
-        <div role="tablist" aria-label="Vue de la tâche">
-          <button type="button" role="tab" id="ide-tab-chat" aria-selected={tab === "chat"} aria-controls="ide-chat-panel" tabindex={tab === "chat" ? 0 : -1} onclick={() => { tab = "chat"; }} onkeydown={event => tabKey(event, "chat")}>Conversation</button>
-          <button type="button" role="tab" id="ide-tab-activity" aria-selected={tab === "activity"} aria-controls="ide-activity-panel" tabindex={tab === "activity" ? 0 : -1} onclick={() => { tab = "activity"; }} onkeydown={event => tabKey(event, "activity")}>Activité <span class="count">{activity.length}</span></button>
-        </div>
-        <button type="button" class="disconnect" onclick={disconnect}>Déconnecter</button>
-      </div>
-
-      <div class="scroll" bind:this={scroller}>
-        {#if plan?.steps?.length}
-   <details class="plan"><summary>Plan de travail</summary><ol>{#each plan.steps as step}<li>{planMark(step.status)} {step.step}</li>{/each}</ol></details>
-        {/if}
-        <div id="ide-chat-panel" role="tabpanel" aria-labelledby="ide-tab-chat" class="entries" hidden={tab !== "chat"}>
-          {#each messages as entry, index (index)}
-     <article class="entry entry-{entry.type}">
-       <strong>{messageAuthor(entry)}</strong>
-<div class="message-content">
-  {#if entry.type === "assistant" && entryText(entry).length < 64000}{@html renderMarkdown(entryText(entry), entry.streaming === true)}
-         {:else}<pre>{entryText(entry)}</pre>{/if}
-</div>
-            </article>
-   {:else}<p class="empty">Ton agent est prêt. Décris la prochaine étape.</p>{/each}
-        </div>
-        <div id="ide-activity-panel" role="tabpanel" aria-labelledby="ide-tab-activity" class="entries" hidden={tab !== "activity"}>
-   {#each activity as entry, index (index)}
-     <details class="entry entry-{entry.type}"><summary>{activityTitle(entry)}</summary><div class="message-content"><pre>{entryText(entry)}</pre></div></details>
-          {/each}
-        </div>
-      </div>
-
-      <div class="pending">
-        {#each pending as item (item.id)}
-          <form class="question" onsubmit={event => event.preventDefault()}>
-     <p>{item.question || item.prefix || "Confirmation demandée"}</p>
-            {#if item.question && item.prefix}<pre>{item.prefix}</pre>{/if}
-            {#if item.kind === "confirm" || item.kind === "command"}
-       <button type="button" class="ide-btn" onclick={() => answer(item, "o")}>Autoriser</button>
-       <button type="button" class="ide-btn" onclick={() => answer(item, "n")}>Refuser</button>
-     {:else if item.kind === "info"}
-       <p class="note">Réponds sur l’ordinateur, ou tape /telephone autoriser dans FS-CLI pour valider depuis ce téléphone.</p>
-     {:else}
-       {#each item.options ?? [] as option (option.id)}
-         <label class="choice"><input type={item.multiple ? "checkbox" : "radio"} name={"choice-" + item.id} checked={answerOf(item).picked.includes(option.id)} onchange={() => togglePick(item, option.id, !item.multiple)}><span>{option.label}{option.description ? " — " + option.description : ""}</span></label>
-{/each}
-       <textarea maxlength="4000" placeholder={item.placeholder || "Ta réponse"} aria-label="Réponse à la question" value={answerOf(item).text} oninput={event => setAnswer(item, { text: event.currentTarget.value })}></textarea>
-       <button type="button" class="ide-btn" onclick={() => answer(item, item.kind === "ask" ? answerOf(item).text : { selected: answerOf(item).picked, text: answerOf(item).text })}>Répondre</button>
-       {#if item.kind === "question"}<button type="button" class="ide-btn" onclick={() => answer(item, { skipped: true })}>Passer</button>{/if}
-     {/if}
-          </form>
- {/each}
-      </div>
-
-      <details class="queue">
-        <summary>File d’attente <span class="count">{activeCount}</span></summary>
-        <div>
-   <button type="button" class="ide-btn" onclick={() => action("/api/queue", { action: queue.enabled ? "pause" : "start" })}>{queue.enabled ? "Suspendre la file" : "Reprendre la file"}</button>
-   {#each queue.tasks ?? [] as task (task.id)}
-     <div class="queue-task">
-       <p>{task.status} · {task.prompt}</p>
-       {#if task.status === "pending"}
-         <button type="button" class="ide-btn" onclick={() => action("/api/queue", { action: "remove", id: task.id })}>Retirer</button>
-         {#if queue.canSteer}<button type="button" class="ide-btn" onclick={() => action("/api/queue", { action: "steer", id: task.id })}>Orienter</button>{/if}
+         <textarea maxlength="4000" placeholder={item.placeholder || "Ta réponse"} aria-label="Réponse à la question" value={answerOf(item).text} oninput={event => setAnswer(item, { text: event.currentTarget.value })}></textarea>
+         <button type="button" class="ide-btn" onclick={() => answer(item, item.kind === "ask" ? answerOf(item).text : { selected: answerOf(item).picked, text: answerOf(item).text })}>Répondre</button>
+         {#if item.kind === "question"}<button type="button" class="ide-btn" onclick={() => answer(item, { skipped: true })}>Passer</button>{/if}
        {/if}
-       {#if task.status === "failed" || task.status === "interrupted"}<button type="button" class="ide-btn" onclick={() => action("/api/queue", { action: "retry", id: task.id })}>Réessayer</button>{/if}
-     </div>
-          {/each}
- </div>
-      </details>
-
-      {#if groups.length && toolsOpen}
- <details class="tools" open id="ide-tools-options">
-          <summary>Outils <span class="count">{selected.length} groupes</span></summary>
-          <div class="presets" role="group" aria-label="Préréglages des outils">
-     {#each [["code", "Coder"], ["explore", "Explorer"], ["all", "Complet"]] as [name, label]}
-       <button type="button" class="ide-btn" aria-pressed={presetActive(name)} onclick={() => preset(name)}>{label}</button>
-     {/each}
-   </div>
-          {#each groups as group (group.id)}
-     <label class="choice"><input type="checkbox" checked={selected.includes(group.id)} onchange={() => toggleGroup(group.id)}><span><strong>{group.label}</strong><small>{group.description}</small></span></label>
-          {/each}
-   <p class="note">Lecture, recherche dans le projet, plan et questions restent disponibles. Le choix s’applique à la prochaine demande et conserve les autorisations de l’IDE.</p>
- </details>
-      {/if}
-
-      <form class="compose" onsubmit={submitTask}>
-        {#if files.length}
-   <div class="attachments">
-     {#each files as file (file)}
-       <span class="chip"><span>{file.name}</span><button type="button" aria-label={"Retirer " + file.name} onclick={() => { files = files.filter(item => item !== file); }}>×</button></span>
-     {/each}
-   </div>
-        {/if}
-        <textarea aria-label="Consigne pour l’agent" placeholder="Que veux-tu construire ?" rows="2" maxlength="30000" required bind:value={prompt} oninput={() => { ideMemory.draft = prompt; }}></textarea>
- <div class="composer-bar">
-          <button type="button" class="icon-btn" aria-label="Joindre des fichiers" onclick={() => fileInput?.click()}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-          <input type="file" multiple hidden bind:this={fileInput} onchange={addFiles}>
-          <select aria-label="Mode de la demande" bind:value={mode}><option value="agent">Agent</option><option value="plan">Plan · lecture seule</option></select>
-   <button type="button" class="ide-btn compact" onclick={openModels}>{modelButtonLabel(catalog)}</button>
-   {#if groups.length}<button type="button" class="ide-btn compact" aria-controls="ide-tools-options" aria-expanded={toolsOpen} onclick={() => { toolsOpen = !toolsOpen; }}>{toolsLabel}</button>{/if}
-          <span class="spacer"></span>
-          <button type="button" class="icon-btn" aria-label="Arrêter la tâche" title="Arrêter la tâche" disabled={!canInterrupt} onclick={() => action("/api/queue", { action: "interrupt" })}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
-   <button type="submit" class="icon-btn send" aria-label="Envoyer à l’ordinateur" title="Envoyer à l’ordinateur" disabled={sending}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+            </form>
+   {/each}
         </div>
-      </form>
+  
+        <div class="ide-chat"><ChatPane {chat} /></div>
+      </div>
+
+      <div id="ide-activity-panel" role="tabpanel" aria-labelledby="ide-tab-activity" class="scroll" hidden={tab !== "activity"}>
+        <div class="entries">
+     {#each activity as entry, index (index)}
+       <details class="entry entry-{entry.type}"><summary>{activityTitle(entry)}</summary><div class="message-content"><pre>{entryText(entry)}</pre></div></details>
+            {/each}
+        </div>
+      </div>
+
+      <div id="ide-settings-panel" role="tabpanel" aria-labelledby="ide-tab-settings" class="scroll settings" hidden={tab !== "settings"}>
+        <button type="button" class="ide-btn" onclick={openBrowser}>Projets et discussions</button>
+   <section class="panel" aria-label="Modèle et réflexion">
+     <header><strong>Modèle et réflexion</strong></header>
+            {#if catalog}
+       <label>Modèle
+         <select disabled={modelBusy || catalog.busy} value={String(catalog.modelId)} onchange={changeModel}>
+           {#each modelGroups(catalog) as group (group.provider)}
+      <optgroup label={group.provider}>{#each group.models as model (model.id)}<option value={model.id}>{model.name}</option>{/each}</optgroup>
+    {/each}
+         </select>
+       </label>
+              {#if catalog.reasoning?.levels?.length}
+         <label>Réflexion
+           <select disabled={modelBusy || catalog.busy} value={catalog.reasoning.level ?? ""} onchange={changeReasoning}>
+      {#each catalog.reasoning.levels as level}<option value={level}>{REASONING_LABELS[level] ?? level}</option>{/each}
+    </select>
+         </label>
+              {/if}
+       <p class="note">La réflexion est enregistrée sur le compte France Student.</p>
+            {:else}<p class="note">Chargement…</p>{/if}
+          </section>
+ <label class="mode">Mode de la demande
+          <select bind:value={mode}><option value="agent">Agent</option><option value="plan">Plan · lecture seule</option></select>
+ </label>
+        {#if groups.length}
+   <details class="tools" open id="ide-tools-options">
+            <summary>Outils <span class="count">{selected.length} groupes</span></summary>
+            <div class="presets" role="group" aria-label="Préréglages des outils">
+       {#each [["code", "Coder"], ["explore", "Explorer"], ["all", "Complet"]] as [name, label]}
+         <button type="button" class="ide-btn" aria-pressed={presetActive(name)} onclick={() => preset(name)}>{label}</button>
+       {/each}
+     </div>
+            {#each groups as group (group.id)}
+       <label class="choice"><input type="checkbox" checked={selected.includes(group.id)} onchange={() => toggleGroup(group.id)}><span><strong>{group.label}</strong><small>{group.description}</small></span></label>
+            {/each}
+     <p class="note">Lecture, recherche dans le projet, plan et questions restent disponibles. Le choix s’applique à la prochaine demande et conserve les autorisations de l’IDE.</p>
+   </details>
+        {/if}
+  
+        <details class="queue">
+          <summary>File d’attente <span class="count">{activeCount}</span></summary>
+          <div>
+     <button type="button" class="ide-btn" onclick={() => action("/api/queue", { action: queue.enabled ? "pause" : "start" })}>{queue.enabled ? "Suspendre la file" : "Reprendre la file"}</button>
+     {#each queue.tasks ?? [] as task (task.id)}
+       <div class="queue-task">
+         <p>{task.status} · {task.prompt}</p>
+         {#if task.status === "pending"}
+           <button type="button" class="ide-btn" onclick={() => action("/api/queue", { action: "remove", id: task.id })}>Retirer</button>
+           {#if queue.canSteer}<button type="button" class="ide-btn" onclick={() => action("/api/queue", { action: "steer", id: task.id })}>Orienter</button>{/if}
+         {/if}
+         {#if task.status === "failed" || task.status === "interrupted"}<button type="button" class="ide-btn" onclick={() => action("/api/queue", { action: "retry", id: task.id })}>Réessayer</button>{/if}
+       </div>
+            {/each}
+   </div>
+        </details>
+  
+        <button type="button" class="disconnect" onclick={disconnect}>Déconnecter cet ordinateur</button>
+      </div>
     </section>
   {/if}
   <p class="status" role="status" aria-live="polite">{status}</p>
@@ -554,6 +538,9 @@
   dialog.france-ide.scanning { background: transparent; border-color: transparent; }
   dialog.france-ide.scanning::backdrop { background: transparent; }
   dialog.france-ide.scanning > :not(.scan-overlay) { display: none; }
+  :global(html.ide-scanning), :global(html.ide-scanning body), :global(html.ide-scanning #app) { background: transparent !important; }
+  :global(html.ide-scanning body) { visibility: hidden; }
+  dialog.france-ide.scanning { visibility: visible; }
   .scan-overlay { margin-top: auto; padding: 24px 20px calc(24px + env(safe-area-inset-bottom)); text-align: center; background: #000a; color: #fff; display: grid; gap: 12px; justify-items: center; }
   header { display: flex; align-items: center; gap: 12px; padding: 18px 20px; padding-top: max(18px, env(safe-area-inset-top)); border-bottom: 1px solid var(--border, #343436); flex-shrink: 0; }
   h2 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.3px; }
@@ -580,26 +567,30 @@
   .remembered p { margin: 0; font-size: 13px; color: var(--muted, #9a9aa0); }
   .manual { max-width: 400px; margin: 0 auto; border-top: 1px solid var(--border, #343436); padding-top: 16px; color: var(--muted, #9a9aa0); }
   label { display: block; font-size: 12px; margin: 8px 0; }
-  .manual input, .panel select, .compose select { display: block; width: 100%; font-size: 16px; margin: 6px 0 14px; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 10px; background: var(--surface, #18181a); }
+  .manual input, .panel select { display: block; width: 100%; font-size: 16px; margin: 6px 0 14px; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 10px; background: var(--surface, #18181a); }
 
-  .control { display: flex; flex-direction: column; min-height: 0; flex: 1; padding: 0 20px; }
-  .remote-controls { display: flex; gap: 8px; padding: 10px 0 0; }
-  .panel { max-height: 45vh; overflow: auto; margin-top: 10px; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 12px; background: var(--surface, #18181a); }
+  .control { display: flex; flex-direction: column; min-height: 0; flex: 1; padding: 0; }
+  .panel { max-height: 45vh; overflow: auto; margin: 10px 20px 0; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 12px; background: var(--surface, #18181a); }
   .panel > header { padding: 0 0 8px; border: 0; justify-content: space-between; }
   .panel details { margin: 8px 0; }
   .panel details .ide-btn { display: block; width: 100%; margin: 6px 0; text-align: left; }
   .history-entry { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
-  .navigation { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; padding: 8px 0; border-bottom: 1px solid var(--border, #343436); }
+  .navigation { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; padding: 8px 20px; border-bottom: 1px solid var(--border, #343436); }
   [role="tablist"] { display: flex; gap: 2px; }
   [role="tab"] { border: 0; border-radius: 8px; background: transparent; color: var(--muted, #9a9aa0); padding: 10px; min-height: 44px; }
   [role="tab"][aria-selected="true"] { color: var(--text, #eee); background: var(--surface, #18181a); }
   .count { font-size: 11px; color: var(--muted, #9a9aa0); margin-left: 5px; }
   .disconnect { background: transparent; border: 0; color: var(--muted, #9a9aa0); font-size: 12px; padding: 12px 8px; }
-  .scroll { flex: 1; min-height: 60px; overflow: auto; overscroll-behavior: contain; padding: 8px 0 16px; scrollbar-width: thin; }
+  .scroll { flex: 1; min-height: 60px; overflow: auto; overscroll-behavior: contain; padding: 8px 20px 16px; scrollbar-width: thin; }
   .entries { max-width: 720px; margin: 0 auto; }
-  .entries[hidden] { display: none; }
+  .chat-tab { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .chat-tab[hidden], .scroll[hidden] { display: none; }
+  .chat-tab > .plan, .chat-tab > .pending { margin-left: 20px; margin-right: 20px; }
+  .ide-chat { position: relative; flex: 1; min-height: 0; }
+  .settings { display: grid; gap: 12px; align-content: start; }
+  .settings .panel { max-height: none; margin: 0; }
+  .mode select { display: block; width: 100%; margin-top: 6px; }
   .entry { padding: 20px 0; font-size: 14px; line-height: 1.7; }
-  .entry > strong { font-size: 11px; font-weight: 500; color: var(--muted, #9a9aa0); }
   .entry-user { margin: 16px 0 8px auto; padding: 12px 16px; max-width: 85%; width: fit-content; background: var(--surface, #18181a); border: 1px solid var(--border, #343436); border-radius: 18px 18px 4px 18px; }
   pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
   .message-content { overflow-wrap: anywhere; }
@@ -619,14 +610,6 @@
   .queue summary, .tools summary { min-height: 36px; display: flex; align-items: center; }
   .queue-task p { margin: 6px 0; overflow-wrap: anywhere; }
   .presets { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
-  .compose { flex-shrink: 0; padding-bottom: 8px; }
-  .compose textarea, .question textarea { display: block; width: 100%; font-size: 16px; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 12px; background: var(--surface, #18181a); resize: none; }
-  .composer-bar { display: flex; align-items: center; gap: 4px; margin-top: 6px; flex-wrap: nowrap; overflow-x: auto; }
-  .compose select { width: auto; margin: 0; padding: 10px 8px; font-size: 13px; flex: 0 0 auto; }
-  .spacer { flex: 1; }
-  .send { background: var(--text, #eee); color: var(--bg, #111); border-radius: 50%; }
-  .attachments { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
-  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border: 1px solid var(--border, #343436); border-radius: 999px; font-size: 12px; }
-  .chip button { min-height: 32px; min-width: 32px; border: 0; background: transparent; }
+  .question textarea { display: block; width: 100%; font-size: 16px; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 12px; background: var(--surface, #18181a); resize: none; }
   .status { margin: 0; padding: 8px 20px; padding-bottom: max(8px, env(safe-area-inset-bottom)); min-height: 1.4em; font-size: 12px; color: var(--muted, #9a9aa0); flex-shrink: 0; }
 </style>

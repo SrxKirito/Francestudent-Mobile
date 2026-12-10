@@ -10,6 +10,7 @@ import {
   readAttachments, splitEntries, validRememberedLink
 } from "./src/lib/services/france-ide.ts";
 import { createIdeScanner } from "./src/lib/services/france-ide-scanner.ts";
+import { IDE_CHAT_ID, createIdeChatEngine, ideAgents, ideMessages } from "./src/lib/services/ide-chat-engine.ts";
 
 let count = 0;
 async function test(name, fn) {
@@ -295,6 +296,94 @@ await test("branchement natif : commandes Rust, plugin caméra, capacité Androi
   assert.match(read("./src/components/AppLayout.svelte"), /onfranceide=\{!legacyChat && franceIdeAvailable\(\)/);
   assert.match(read("./src/components/Sidebar.svelte"), /\{#if onfranceide\}/);
   assert.ok(!/connect-src[^;"]*(trycloudflare|ntfy)/.test(read("./src-tauri/tauri.conf.json")), "aucune requête de la page : tout passe par Rust");
+});
+
+await test("France IDE réutilise le chat de base : messages, modèles, envoi, arrêt et pièces jointes", async () => {
+  const entries = [
+    { type: "user", text: "Bonjour" }, { type: "reason", text: "…" }, { type: "assistant", text: "" },
+    { type: "assistant", lines: ["Salut", "toi"], streaming: true }, { type: "info", text: "ignoré" }
+  ];
+  assert.deepEqual(ideMessages(entries), [
+    { index: 0, role: "user", content: "Bonjour" }, { index: 1, role: "assistant", content: "Salut\ntoi" }
+  ]);
+  const catalog = { modelId: 2, models: [{ id: 1, name: "A", provider: "P1" }, { id: 2, name: "B" }] };
+  assert.deepEqual(ideAgents(catalog).map(agent => [agent.id, agent.name, agent.provider, agent.available, agent.isDefault]), [[1, "A", "P1", true, false], [2, "B", "", true, true]]);
+  assert.deepEqual(ideAgents(null), []);
+
+  const calls = [];
+  let accept = true;
+  const port = {
+    async submit(prompt, files) { calls.push(["submit", prompt, files.map(file => file.name)]); return accept; },
+    async interrupt() { calls.push(["interrupt"]); },
+    async selectModel(id) { calls.push(["model", id]); }
+  };
+  let changes = 0;
+  const engine = createIdeChatEngine(port, () => { changes += 1; });
+  const toasts = [];
+  let refreshed = 0;
+  engine.attach({ changed: () => { refreshed += 1; }, toast: (text, error) => toasts.push([text, error]) });
+  assert.equal(engine.state().id, IDE_CHAT_ID);
+  assert.equal(engine.state().ready, true);
+  assert.equal(engine.state().composer.webSearchMode, "disabled");
+  assert.equal(engine.send("   "), false, "un message vide ne part pas");
+
+  engine.update({ title: "Projet", entries, busy: false, agentId: 2 });
+  assert.equal(engine.state().title, "Projet");
+  assert.equal(engine.state().messages.length, 2);
+  assert.equal(engine.state().composer.agentId, 2);
+  assert.equal(engine.live().active, false);
+  assert.ok(refreshed > 0 && changes > 0, "chaque mise à jour prévient le chat et l'écran");
+
+  engine.addFiles([new File(["x"], "a.txt", { type: "text/plain" }), new File(["y"], "b.png", { type: "image/png" })]);
+  assert.deepEqual(engine.state().composer.attachments.map(item => [item.name, item.kind]), [["a.txt", "file"], ["b.png", "image"]]);
+  assert.equal(engine.attachmentPreview(engine.state().composer.attachments[0].id), "", "pas d'aperçu pour un fichier");
+  assert.match(engine.attachmentPreview(engine.state().composer.attachments[1].id), /^blob:/);
+  engine.removeAttachment(engine.state().composer.attachments[0].id);
+  assert.equal(engine.state().composer.attachments.length, 1);
+  engine.addFiles(Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, i) => new File(["z"], `f${i}.txt`)));
+  assert.equal(engine.state().composer.attachments.length, 1, "au-delà de la limite, rien n'est ajouté");
+  assert.equal(toasts.at(-1)[1], true);
+
+  assert.equal(engine.send("  Fais ceci  "), true);
+  assert.equal(engine.state().busy, true, "occupé pendant l'envoi");
+  assert.equal(engine.live().active, true);
+  assert.equal(engine.send("deuxième"), false, "pas d'envoi pendant un envoi");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(calls.at(-1), ["submit", "Fais ceci", ["b.png"]]);
+  assert.equal(engine.state().composer.attachments.length, 0);
+  assert.equal(engine.state().busy, false);
+
+  accept = false;
+  engine.addFiles([new File(["w"], "c.txt")]);
+  assert.equal(engine.send("raté"), true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(engine.state().draft, { seq: 1, text: "raté" }, "le texte revient dans la zone de saisie");
+  assert.deepEqual(engine.state().composer.attachments.map(item => item.name), ["c.txt"], "les fichiers aussi");
+
+  engine.update({ title: "Projet", entries, busy: true, agentId: 2 });
+  assert.equal(engine.send("occupé"), false, "pas d'envoi pendant que l'agent travaille");
+  engine.stop();
+  assert.equal(engine.state().stopping, true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(calls.at(-1), ["interrupt"]);
+  engine.setAgent(1);
+  assert.deepEqual(calls.at(-1), ["model", 1]);
+  engine.detach();
+});
+
+const readSource = path => readFileSync(new URL(path, import.meta.url), "utf8");
+await test("l'écran France IDE affiche ChatPane, sans formulaire de saisie propre, et laisse voir la caméra pendant le scan", () => {
+  const dialog = readSource("./src/components/FranceIdeDialog.svelte");
+  assert.match(dialog, /import ChatPane from "\.\/ChatPane\.svelte"/);
+  assert.match(dialog, /<ChatPane \{chat\} \/>/);
+  assert.match(dialog, /chat\.variant = "ide"/);
+  assert.ok(!/<form class="compose"/.test(dialog), "la saisie est celle du chat de base");
+  assert.match(dialog, /const tabs = \["chat", "activity", "settings"\]/);
+  assert.match(dialog, /classList\.toggle\("ide-scanning", on\)/);
+  assert.match(dialog, /:global\(html\.ide-scanning\)[^}]*background: transparent !important/);
+  assert.match(dialog, /:global\(html\.ide-scanning body\) \{ visibility: hidden; \}/);
+  assert.match(readSource("./src/components/ChatComposer.svelte"), /\{#if chat\.variant !== "ide"\}/);
+  assert.match(readSource("./src/components/ChatMessage.svelte"), /\{#if chat\.variant !== "ide"\}/);
 });
 
 console.log(`test-france-ide : ${count} tests réussis`);

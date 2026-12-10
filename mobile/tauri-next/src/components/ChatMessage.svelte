@@ -139,7 +139,9 @@
     {/if}
     {#if text !== ""}<div class="bubble">{message.content}</div>{:else if !message.attachments?.length}<div class="bubble"></div>{/if}
     <div class="message-actions user-actions">
+      {#if chat.variant !== "ide"}
       <button type="button" class="msg-action icon-only" title="Modifier ce message et relancer la réponse" aria-label="Modifier ce message et relancer la réponse" onclick={() => chat.engine?.editSent(message.index)}>{@html icon("edit")}</button>
+      {/if}
       <button type="button" class="msg-action icon-only" title="Copier le texte" aria-label="Copier le texte" onclick={copyMessage}>{#if copied}<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>{:else}{@html icon("copy")}{/if}</button>
     </div>
   </div>
@@ -200,7 +202,9 @@
       {#if chat.engine?.branch}
         <button type="button" class="msg-action" onclick={() => chat.engine?.branch?.(message.index)}>Créer une branche</button>
       {/if}
+      {#if chat.variant !== "ide"}
       <button type="button" class="msg-action icon-only" title="Régénérer" aria-label="Régénérer" onclick={() => chat.engine?.regenerate(message.index)}>{@html icon("refresh")}</button>
+      {/if}
     </div>
   </div>
 {/if}
