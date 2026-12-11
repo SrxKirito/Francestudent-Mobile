@@ -13,17 +13,21 @@
   import { agentLabel, providerMark } from "../lib/utils/agents.ts";
 
   import type { SkillsStore } from "../lib/stores/skills.svelte.ts";
+  import type { IdeCommand } from "../lib/services/ide-commands.ts";
 
   interface Props {
     skills?: SkillsStore;
+    commands?: IdeCommand[];
     chat: ChatStore;
     openPreview?: (file: PreviewFile) => void;
   }
 
-  let { chat, skills, openPreview }: Props = $props();
+  let { chat, skills, commands, openPreview }: Props = $props();
 
   let messagesEl: HTMLElement | undefined = $state();
   let modelOpen = $state(false);
+  let modelButton: HTMLButtonElement | undefined = $state();
+  let menuMax = $state(0);
   let showScroll = $state(false);
   let stick = true;
   const snap = $derived(chat.state);
@@ -86,11 +90,20 @@
     });
   });
 
+  // La liste des modèles ne dépasse jamais la zone visible (clavier compris) : elle défile au besoin.
+  function toggleModels() {
+    modelOpen = !modelOpen;
+    if (!modelOpen || !modelButton) return;
+    const viewport = window.visualViewport;
+    const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+    menuMax = Math.max(160, Math.floor(bottom - modelButton.getBoundingClientRect().bottom - 24));
+  }
+
   function chooseModel(id: number | string) {
     if (!agents.some(agent => agent.id === id && agent.available)) return;
     modelOpen = false;
     chat.engine?.setAgent(id);
-    document.getElementById("model-button")?.focus();
+    modelButton?.focus();
   }
 
   function onDocumentClick(event: MouseEvent) {
@@ -110,14 +123,14 @@
 
 <div class="main chat-pane" class:chat-pane-hidden={!chat.visible}>
   <header class="topbar">
-    <button id="menu-toggle" class="icon-button" type="button" aria-label="Afficher la barre latérale" title="Afficher la barre latérale" onclick={event => { event.stopPropagation(); chat.shell.menuToggle(); }}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    {#if chat.variant !== "ide"}<button id="menu-toggle" class="icon-button" type="button" aria-label="Afficher la barre latérale" title="Afficher la barre latérale" onclick={event => { event.stopPropagation(); chat.shell.menuToggle(); }}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>{/if}
     <div class="model-picker">
-      <button id="model-button" class="model-button" type="button" aria-haspopup="listbox" aria-expanded={modelOpen ? "true" : "false"} title={currentAgent ? "Modèle : " + agentLabel(currentAgent) : "Choisir le modèle"} onclick={event => { event.stopPropagation(); modelOpen = !modelOpen; }}>
+      <button id="model-button" class="model-button" type="button" aria-haspopup="listbox" aria-expanded={modelOpen ? "true" : "false"} title={currentAgent ? "Modèle : " + agentLabel(currentAgent) : "Choisir le modèle"} bind:this={modelButton} onclick={event => { event.stopPropagation(); toggleModels(); }}>
         <span id="model-logo" class="model-logo" aria-hidden="true">{@html providerMark(currentAgent, PROVIDER_LOGOS)}</span>
         <span id="model-name" class="model-name"><span class="model-title">{currentAgent ? agentLabel(currentAgent) : "Modèle"}</span></span>
         <span class="model-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
       </button>
-      <div id="model-menu" class="popover model-menu" class:hidden={!modelOpen} role="listbox" aria-label="Modèles">
+      <div id="model-menu" class="popover model-menu" class:hidden={!modelOpen} style:max-height={menuMax ? menuMax + "px" : undefined} role="listbox" aria-label="Modèles">
         {#each providers as [provider, list] (provider)}
           <div class="menu-label">{provider}</div>
           {#each list as agent (agent.id)}
@@ -201,5 +214,5 @@
     <button id="scroll-bottom" class="scroll-bottom" class:hidden={!showScroll} type="button" aria-label="Aller en bas" title="Aller en bas" onclick={() => toBottom(true)}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M6 13l6 6 6-6"/></svg></button>
   </div>
 
-  <ChatComposer {chat} {skills} />
+  <ChatComposer {chat} {skills} {commands} />
 </div>

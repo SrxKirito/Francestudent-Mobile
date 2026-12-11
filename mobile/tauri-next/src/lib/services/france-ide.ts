@@ -272,7 +272,11 @@ export class FranceIdeClient {
 
 // ── Données affichées ────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface IdeEntry { type: string; text?: string; lines?: string[]; arg?: string; name?: string; streaming?: boolean }
+export interface IdeDiffLine { t: string; n?: number; line: string }
+/** Champs ajoutés par FS-CLI pour le travail de l'agent : tool (nom interne), status, ms, diff ; type « reason » : ms. Tous facultatifs. */
+export interface IdeEntry { type: string; text?: string; lines?: string[]; arg?: string; name?: string; streaming?: boolean; tool?: string; status?: string; ms?: number; diff?: { added: number; removed: number; lines: (IdeDiffLine | null)[] } }
+/** État du travail en cours (FS-CLI) : durées en ms, tokens estimés pendant le travail et exacts à la fin. */
+export interface IdeWork { active?: boolean; elapsedMs?: number; thinking?: boolean; thinkMs?: number; tokens?: number; exact?: boolean }
 
 export function entryText(entry: IdeEntry): string { return entry.text || (entry.lines || []).join("\n") || entry.arg || ""; }
 

@@ -375,7 +375,9 @@ const readSource = path => readFileSync(new URL(path, import.meta.url), "utf8");
 await test("l'écran France IDE affiche ChatPane, sans formulaire de saisie propre, et laisse voir la caméra pendant le scan", () => {
   const dialog = readSource("./src/components/FranceIdeDialog.svelte");
   assert.match(dialog, /import ChatPane from "\.\/ChatPane\.svelte"/);
-  assert.match(dialog, /<ChatPane \{chat\} \/>/);
+  assert.match(dialog, /<ChatPane \{chat\} \{commands\} \/>/);
+  assert.match(dialog, /commands = parseCommands\(data\.commands\)/, "la liste des commandes vient de l'ordinateur, à chaque état");
+  assert.match(dialog, /commands = \[\]/, "elle est vidée à la déconnexion");
   assert.match(dialog, /chat\.variant = "ide"/);
   assert.ok(!/<form class="compose"/.test(dialog), "la saisie est celle du chat de base");
   assert.match(dialog, /const tabs = \["chat", "activity", "settings"\]/);
@@ -386,4 +388,36 @@ await test("l'écran France IDE affiche ChatPane, sans formulaire de saisie prop
   assert.match(readSource("./src/components/ChatMessage.svelte"), /\{#if chat\.variant !== "ide"\}/);
 });
 
+await test("France IDE : fenêtre pleine zone visible, vues dans le menu latéral, liste des modèles bornée", () => {
+  const dialog = readSource("./src/components/FranceIdeDialog.svelte");
+  const pane = readSource("./src/components/ChatPane.svelte");
+  // La fenêtre suit la zone visible (clavier compris) au lieu d'être centrée sur l'écran entier.
+  assert.match(dialog, /inset: var\(--ios-viewport-top, 0px\) 0 auto 0; margin: 0 auto/);
+  assert.match(dialog, /height: var\(--ios-viewport-height, 100dvh\)/);
+  assert.doesNotMatch(dialog, /margin: auto; width: min\(960px/);
+  // Plus de barre d'onglets : les trois vues sont dans le menu des 3 barres.
+  assert.doesNotMatch(dialog, /role="tab"|role="tablist"|class="navigation"/);
+  assert.match(dialog, /<nav id="ide-menu" class="drawer"/);
+  assert.match(dialog, /\{#each tabs as name \(name\)\}[\s\S]*?class="drawer-item"/);
+  assert.match(dialog, /aria-controls="ide-menu" aria-expanded=\{menuOpen\}/);
+  assert.match(dialog, /oncancel=\{cancel\}/);
+  // La marge basse n'est comptée qu'une fois (ligne d'état), et pas du tout sous le clavier.
+  assert.match(dialog, /\.ide-chat :global\(\.composer\) \{ padding-bottom: 4px; \}/);
+  assert.match(dialog, /\.status \{[^}]*var\(--fs-safe-bottom, 0px\)/);
+  // Dans France IDE, le chat n'a plus son propre bouton de barre latérale ; la liste des modèles défile.
+  assert.match(pane, /\{#if chat\.variant !== "ide"\}<button id="menu-toggle"/);
+  assert.match(pane, /style:max-height=\{menuMax \? menuMax \+ "px" : undefined\}/);
+  assert.match(readSource("./src/styles/chat.css"), /\.chat-pane \.model-menu \{ overflow-y: auto;/);
+});
+
 console.log(`test-france-ide : ${count} tests réussis`);
+
+await test("France IDE : les commandes du CLI sont proposées quand on tape « / », sans toucher au menu des skills", () => {
+  const composer = readSource("./src/components/ChatComposer.svelte");
+  const pane = readSource("./src/components/ChatPane.svelte");
+  assert.match(pane, /<ChatComposer \{chat\} \{skills\} \{commands\} \/>/);
+  assert.match(composer, /const commandMenu = \$derived\(!skills && commands\.length > 0/, "pas de menu de commandes quand les skills France Student sont là");
+  assert.match(composer, /id="command-menu"/);
+  assert.match(composer, /aria-controls=\{skillMenu \? "skill-menu" : commandMenu \? "command-menu" : undefined\}/);
+  assert.match(composer, /selectSkill\(item\.name\.slice\(1\)\)/, "choisir une commande la met dans la saisie, sans l'envoyer");
+});

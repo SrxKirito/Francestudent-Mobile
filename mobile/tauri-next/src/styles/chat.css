@@ -84,6 +84,7 @@ main.main:has(> .chat-pane) { position: relative; }
   display: grid; place-items: center; inline-size: 44px; block-size: 44px; padding: 0;
 }
 .chat-pane .messages { overscroll-behavior-y: contain; }
+.chat-pane .model-menu { overflow-y: auto; overscroll-behavior: contain; }
 :root.ios-keyboard-open .chat-pane > .composer {
   position: relative;
   inset: auto;

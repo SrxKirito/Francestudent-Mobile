@@ -2,6 +2,8 @@
 <script lang="ts">
   import { skillQuery } from "../lib/stores/skills.svelte.ts";
   import type { SkillsStore } from "../lib/stores/skills.svelte.ts";
+  import { commandChoices, commandHint, commandQuery } from "../lib/services/ide-commands.ts";
+  import type { IdeCommand } from "../lib/services/ide-commands.ts";
   import { appSpeechReady, createDictation } from "../lib/services/dictation.ts";
   import { onMount, tick, untrack } from "svelte";
   import type { ChatStore } from "../lib/stores/chat.svelte.ts";
@@ -12,9 +14,11 @@
   interface Props {
     chat: ChatStore;
     skills?: SkillsStore;
+    /** France IDE : commandes du CLI proposées quand on tape « / » (liste envoyée par l'ordinateur) */
+    commands?: IdeCommand[];
   }
 
-  let { chat, skills }: Props = $props();
+  let { chat, skills, commands = [] }: Props = $props();
 
   let text = $state("");
   let prompt: HTMLTextAreaElement | undefined = $state();
@@ -67,6 +71,9 @@
   const skillMenu = $derived(Boolean(skills) && !composing && !chat.state.busy && query !== null && dismissed !== text);
   const choices = $derived(skillMenu ? skills?.choices(query ?? "") ?? [] : []);
   const selected = $derived(skills?.command(text) ?? null);
+  const commandText = $derived(commandQuery(text));
+  const commandMenu = $derived(!skills && commands.length > 0 && !composing && !chat.state.busy && commandText !== null && dismissed !== text);
+  const commandList = $derived(commandMenu ? commandChoices(commands, commandText ?? "") : []);
 
   $effect(() => {
     if (skillMenu) void skills?.load();
@@ -178,6 +185,26 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (event.isComposing || composing) return;
+    if (commandMenu) {
+      const current = Math.min(activeSkill, commandList.length - 1);
+      if (event.key === "Escape") {
+        dismissed = text;
+        event.preventDefault();
+        event.stopPropagation();
+ return;
+      }
+      if (commandList.length && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+ activeSkill = (current + (event.key === "ArrowDown" ? 1 : -1) + commandList.length) % commandList.length;
+        document.getElementById("command-choice-" + activeSkill)?.scrollIntoView({ block: "nearest" });
+        event.preventDefault();
+ return;
+      }
+      if (commandList.length && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
+ event.preventDefault();
+        void selectSkill(commandList[current].name.slice(1));
+        return;
+      }
+    }
     if (skillMenu) {
       const current = Math.min(activeSkill, choices.length - 1);
       if (event.key === "Escape") {
@@ -314,6 +341,18 @@
         {/each}
       </div>
     {/if}
+    {#if commandMenu}
+      <div id="command-menu" class="native-skill-menu" role="listbox" aria-label="Commandes de l’ordinateur">
+ {#each commandList as item, index (item.name)}
+   <button id={"command-choice-" + index} type="button" role="option" tabindex="-1" aria-selected={index === Math.min(activeSkill, commandList.length - 1)} onmousedown={event => event.preventDefault()} onclick={() => void selectSkill(item.name.slice(1))}>
+     <strong>{item.name}</strong>
+     <span>{commandHint(item)}</span>
+          </button>
+        {:else}
+   <p role="status">Aucune commande correspondante.</p>
+        {/each}
+      </div>
+    {/if}
     {#if selected}<div class="native-skill-active">Skill sélectionné · /{selected.command}</div>{/if}
     {#if promptContext}
       <div class="app-context"><span>{promptContext.data.kind === "table" ? "Lignes jointes" : promptContext.data.kind === "editor" ? "Texte à réviser" : "Réglages joints"} · {promptContext.data.title}</span>
@@ -346,7 +385,7 @@
     </div>
     <div class="composer-actions">
       <button type="button" id="attach" class="tool-button icon-button" class:has-active-tools={activeTools.length > 0} aria-label={attachLabel} title={attachLabel} aria-controls="attach-menu" aria-haspopup="menu" aria-expanded={attachOpen ? "true" : "false"} onclick={toggleAttach}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-      <textarea id="prompt" rows="1" placeholder="Envoie un message" aria-label="Message" bind:this={prompt} bind:value={text} aria-controls={skillMenu ? "skill-menu" : undefined} aria-activedescendant={skillMenu && choices.length ? "skill-choice-" + Math.min(activeSkill, choices.length - 1) : undefined} oninput={promptInput} onkeydown={onKeydown} oncompositionstart={() => (composing = true)} oncompositionend={() => (composing = false)}></textarea>
+      <textarea id="prompt" rows="1" placeholder="Envoie un message" aria-label="Message" bind:this={prompt} bind:value={text} aria-controls={skillMenu ? "skill-menu" : commandMenu ? "command-menu" : undefined} aria-activedescendant={skillMenu && choices.length ? "skill-choice-" + Math.min(activeSkill, choices.length - 1) : commandMenu && commandList.length ? "command-choice-" + Math.min(activeSkill, commandList.length - 1) : undefined} oninput={promptInput} onkeydown={onKeydown} oncompositionstart={() => (composing = true)} oncompositionend={() => (composing = false)}></textarea>
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
       <div id="attach-menu" class="popover attach-menu" class:hidden={!attachOpen} role="menu" tabindex="-1" aria-label="Outils et pièces jointes" onclick={event => event.stopPropagation()}>
         <button type="button" class="attach-option" role="menuitem" data-target="camera-input" onclick={() => pick(cameraInput)}><span class="attach-option-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span><span>Caméra</span></button>

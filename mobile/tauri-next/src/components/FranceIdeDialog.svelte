@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import ChatPane from "./ChatPane.svelte";
+  import IdeWorkFeed from "./IdeWorkFeed.svelte";
+  import { advanceClock, describeWork, lastTurn, startClock, workItems } from "../lib/services/ide-work.ts";
+  import type { ServerWork, WorkClock } from "../lib/services/ide-work.ts";
   import { ChatStore } from "../lib/stores/chat.svelte.ts";
   import type { ChatShell } from "../lib/stores/chat.svelte.ts";
   import { createIdeChatEngine, ideAgents } from "../lib/services/ide-chat-engine.ts";
@@ -11,6 +14,8 @@
   } from "../lib/services/france-ide.ts";
   import type { FranceIdeClient, IdeCatalog, IdeEntry, IdeSession } from "../lib/services/france-ide.ts";
   import type { IdeScanner } from "../lib/services/france-ide-scanner.ts";
+  import { parseCommands } from "../lib/services/ide-commands.ts";
+  import type { IdeCommand } from "../lib/services/ide-commands.ts";
   import { errorMessage } from "../lib/utils/errors.ts";
 
   let { client, scanner, onclose }: { client: FranceIdeClient; scanner: IdeScanner; onclose: () => void } = $props();
@@ -46,9 +51,18 @@
   let plan = $state.raw<Plan | null>(null);
   let pending = $state.raw<Pending[]>([]);
   let queue = $state.raw<Queue>({});
+  let commands = $state.raw<IdeCommand[]>([]);
   let groups = $state.raw<Group[]>([]);
   let groupsKey = "";
   let tab = $state<"chat" | "activity" | "settings">("chat");
+  let menuOpen = $state(false);
+  let menuButton: HTMLButtonElement | undefined = $state();
+  // Travail de l'agent : entrées de la dernière demande et chronomètre mesuré par le téléphone.
+  let turn = $state.raw<IdeEntry[]>([]);
+  let clock = $state.raw<WorkClock | null>(null);
+  let clockNow = $state(performance.now());
+  let previousClock: WorkClock | null = null;
+  let serverWork = $state.raw<ServerWork | null>(null);
 
   let mode = $state("agent");
   let selected = $state.raw<string[]>([...(ideMemory.selectedGroups ?? FRANCE_IDE_PRESETS.code)]);
@@ -65,6 +79,9 @@
   const activeCount = $derived(queue.tasks?.filter(task => ["pending", "running", "steering"].includes(task.status)).length ?? 0);
   const canInterrupt = $derived(Boolean(queue.busy || queue.canSteer || queue.tasks?.some(task => task.status === "running")));
   const toolsLabel = $derived(`Outils · ${selected.length}`);
+  const workActive = $derived(serverWork ? Boolean(serverWork.work.active) || canInterrupt : canInterrupt || (clock !== null && clock.endedAt === null));
+  const workList = $derived(workItems(turn, workActive));
+  const work = $derived(describeWork({ clock, now: clockNow, active: workActive, turn, items: workList, server: serverWork }));
 
   // Conversation : mêmes composants que le chat France Student (ChatPane), alimentés par l'agent de l'ordinateur.
   const engine = createIdeChatEngine({
@@ -75,7 +92,7 @@
   const shell: ChatShell = {
     ready: true,
     get agents() { return ideAgents(catalog); },
-    menuToggle: () => { tab = "settings"; },
+    menuToggle: () => { void toggleMenu(!menuOpen); },
     open: () => {},
     conversations: { projectId: null, currentId: null }
   };
@@ -85,6 +102,19 @@
   $effect(() => {
     const next = { title: project, entries: messages, busy: canInterrupt, agentId: catalog?.modelId ?? null };
     untrack(() => engine.update(next));
+  });
+  // Chronomètre : démarre à l'envoi (ou dès que l'ordinateur est vu au travail), s'arrête quand il est libre.
+  $effect(() => {
+    const busy = canInterrupt, current = clockNow;
+    untrack(() => {
+      if (busy && (!clock || clock.endedAt !== null)) clock = startClock(performance.now());
+      else if (!busy && clock && clock.endedAt === null && current - clock.startedAt > 4000) clock = { ...clock, endedAt: current };
+    });
+  });
+  $effect(() => {
+    if (!workActive) return;
+    const id = setInterval(() => { clockNow = performance.now(); }, 1000);
+    return () => clearInterval(id);
   });
   onMount(() => {
     dialog.showModal();
@@ -125,7 +155,7 @@
 
   function reset() {
     revision = ""; groupsKey = "";
-    messages = []; activity = []; plan = null; pending = []; queue = {}; groups = [];
+    messages = []; activity = []; plan = null; pending = []; queue = {}; commands = []; groups = []; turn = []; clock = null; serverWork = null;
     project = "Ton agent sur l’ordinateur";
     catalog = null; catalogAsked = false; browser = null;
   }
@@ -176,9 +206,13 @@
     const split = splitEntries(data);
     messages = split.messages;
     activity = split.activity;
+    turn = lastTurn(data);
+    serverWork = data.work && typeof data.work === "object" ? { work: data.work, at: performance.now() } : null;
+    if (clock) clock = advanceClock(clock, turn, performance.now());
     plan = data.plan?.steps?.length ? data.plan : null;
     pending = Array.isArray(data.pending) ? data.pending : [];
     queue = data.queue ?? {};
+    commands = parseCommands(data.commands);
     const key = JSON.stringify(data.toolGroups || []);
     if (key !== groupsKey) {
       groupsKey = key;
@@ -331,22 +365,28 @@
 
   async function sendToComputer(text: string, sent: File[]): Promise<boolean> {
     try {
+      previousClock = clock;
       const attachments = await readAttachments(sent);
+      clock = startClock(performance.now());
       const ok = await action("/api/tasks", { prompt: text, mode, attachments, ...(groups.length ? { toolGroups: [...selected] } : {}) });
-      if (!ok) chat.toast(status, true);
+      if (!ok) { chat.toast(status, true); clock = previousClock; }
       return ok;
-    } catch (error) { status = errorMessage(error); chat.toast(status, true); return false; }
+    } catch (error) { status = errorMessage(error); chat.toast(status, true); clock = previousClock; return false; }
   }
-  function tabKey(event: KeyboardEvent, current: typeof tabs[number]) {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (tabs.indexOf(current) + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-    tab = tabs[index];
-    document.getElementById("ide-tab-" + tab)?.focus();
+
+  // Menu latéral (les 3 barres) : Conversation, Activité, Réglages.
+  async function toggleMenu(open: boolean) {
+    menuOpen = open;
+    await tick();
+    if (open) document.querySelector<HTMLElement>("#ide-menu .drawer-item")?.focus();
+    else menuButton?.focus();
   }
+  function openTab(name: typeof tabs[number]) { tab = name; void toggleMenu(false); }
+  // Échap ferme d'abord le menu, puis la fenêtre.
+  function cancel(event: Event) { if (menuOpen) { event.preventDefault(); void toggleMenu(false); } }
 </script>
 
-<dialog bind:this={dialog} class="france-ide" class:scanning aria-labelledby="ide-title" onclose={() => onclose()}>
+<dialog bind:this={dialog} class="france-ide" class:scanning aria-labelledby="ide-title" oncancel={cancel} onclose={() => onclose()}>
   {#if scanning}
     <div class="scan-overlay">
       <p>Place le QR code affiché par FS-CLI dans le cadre.</p>
@@ -354,10 +394,28 @@
     </div>
   {/if}
   <header>
+    {#if session}
+      <button type="button" class="icon-btn" bind:this={menuButton} aria-label="Menu France IDE" aria-controls="ide-menu" aria-expanded={menuOpen} onclick={() => toggleMenu(!menuOpen)}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    {:else}
     <span class="computer-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></span>
+    {/if}
     <div class="heading"><h2 id="ide-title">France IDE</h2><small>{project}</small></div>
     <button type="button" class="icon-btn" aria-label="Fermer" onclick={() => dialog.close()}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
   </header>
+
+  {#if session}
+    <div class="drawer-layer" class:open={menuOpen} inert={!menuOpen}>
+      <button type="button" class="drawer-scrim" tabindex="-1" aria-label="Fermer le menu" onclick={() => toggleMenu(false)}></button>
+      <nav id="ide-menu" class="drawer" aria-label="Menu France IDE">
+        <div class="drawer-head"><strong>France IDE</strong><small>{project}</small></div>
+        {#each tabs as name (name)}
+   <button type="button" class="drawer-item" aria-current={tab === name ? "page" : undefined} onclick={() => openTab(name)}>{TAB_LABELS[name]}{#if name === "settings" && activeCount}<span class="count">{activeCount}</span>{/if}</button>
+        {/each}
+        <button type="button" class="drawer-item" onclick={() => { void toggleMenu(false); void openBrowser(); }}>Projets et discussions</button>
+        <button type="button" class="drawer-item drawer-close" onclick={() => dialog.close()}>Fermer France IDE</button>
+      </nav>
+    </div>
+  {/if}
 
   {#if !session}
     <section class="connect">
@@ -392,13 +450,6 @@
     </section>
   {:else}
     <section class="control">
-      <div class="navigation">
- <div role="tablist" aria-label="Vue de la tâche">
-          {#each tabs as name (name)}
-     <button type="button" role="tab" id={"ide-tab-" + name} aria-selected={tab === name} aria-controls={"ide-" + name + "-panel"} tabindex={tab === name ? 0 : -1} onclick={() => { tab = name; }} onkeydown={event => tabKey(event, name)}>{TAB_LABELS[name]}{#if name === "settings" && activeCount}<span class="count">{activeCount}</span>{/if}</button>
-          {/each}
- </div>
-      </div>
 
       {#if browser}
  <section class="panel" aria-label="Projets et discussions de code">
@@ -430,7 +481,7 @@
         </section>
       {/if}
 
-      <div id="ide-chat-panel" role="tabpanel" aria-labelledby="ide-tab-chat" class="chat-tab" hidden={tab !== "chat"}>
+      <div id="ide-chat-panel" role="region" aria-label="Conversation" class="chat-tab" hidden={tab !== "chat"}>
           {#if plan?.steps?.length}
      <details class="plan"><summary>Plan de travail</summary><ol>{#each plan.steps as step}<li>{planMark(step.status)} {step.step}</li>{/each}</ol></details>
           {/if}
@@ -456,10 +507,11 @@
    {/each}
         </div>
   
-        <div class="ide-chat"><ChatPane {chat} /></div>
+ {#if workList.length || workActive}<IdeWorkFeed items={workList} headline={work.headline} meta={work.meta} active={workActive} />{/if}
+        <div class="ide-chat"><ChatPane {chat} {commands} /></div>
       </div>
 
-      <div id="ide-activity-panel" role="tabpanel" aria-labelledby="ide-tab-activity" class="scroll" hidden={tab !== "activity"}>
+      <div id="ide-activity-panel" role="region" aria-label="Activité" class="scroll" hidden={tab !== "activity"}>
         <div class="entries">
      {#each activity as entry, index (index)}
        <details class="entry entry-{entry.type}"><summary>{activityTitle(entry)}</summary><div class="message-content"><pre>{entryText(entry)}</pre></div></details>
@@ -467,7 +519,7 @@
         </div>
       </div>
 
-      <div id="ide-settings-panel" role="tabpanel" aria-labelledby="ide-tab-settings" class="scroll settings" hidden={tab !== "settings"}>
+      <div id="ide-settings-panel" role="region" aria-label="Réglages" class="scroll settings" hidden={tab !== "settings"}>
         <button type="button" class="ide-btn" onclick={openBrowser}>Projets et discussions</button>
    <section class="panel" aria-label="Modèle et réflexion">
      <header><strong>Modèle et réflexion</strong></header>
@@ -533,12 +585,13 @@
 
 <style>
   dialog.france-ide {
-    box-sizing: border-box; position: fixed; inset: 0; margin: auto; width: min(960px, 100vw); max-width: 100vw;
+    box-sizing: border-box; position: fixed; inset: var(--ios-viewport-top, 0px) 0 auto 0; margin: 0 auto; width: min(960px, 100vw); max-width: 100vw;
     height: var(--ios-viewport-height, 100dvh); max-height: var(--ios-viewport-height, 100dvh); padding: 0;
-    background: var(--bg, #111); color: var(--text, #eee); border: 1px solid var(--border, #343436); border-radius: 18px;
+    background: var(--bg, #111); color: var(--text, #eee); border: 0; border-radius: 0;
     display: flex; flex-direction: column; overflow: hidden;
   }
   dialog.france-ide:not([open]) { display: none; }
+  @media (min-width: 961px) { dialog.france-ide { border-inline: 1px solid var(--border, #343436); } }
   dialog.france-ide::backdrop { background: #0009; }
   dialog.france-ide.scanning { background: transparent; border-color: transparent; }
   dialog.france-ide.scanning::backdrop { background: transparent; }
@@ -547,7 +600,7 @@
   :global(html.ide-scanning body) { visibility: hidden; }
   dialog.france-ide.scanning { visibility: visible; }
   .scan-overlay { margin-top: auto; padding: 24px 20px calc(24px + env(safe-area-inset-bottom)); text-align: center; background: #000a; color: #fff; display: grid; gap: 12px; justify-items: center; }
-  header { display: flex; align-items: center; gap: 12px; padding: 18px 20px; padding-top: max(18px, env(safe-area-inset-top)); border-bottom: 1px solid var(--border, #343436); flex-shrink: 0; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); border-bottom: 1px solid var(--border, #343436); flex-shrink: 0; }
   h2 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.3px; }
   .heading { min-width: 0; flex: 1; }
   .heading small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 3px; }
@@ -580,10 +633,6 @@
   .panel details { margin: 8px 0; }
   .panel details .ide-btn { display: block; width: 100%; margin: 6px 0; text-align: left; }
   .history-entry { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
-  .navigation { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; padding: 8px 20px; border-bottom: 1px solid var(--border, #343436); }
-  [role="tablist"] { display: flex; gap: 2px; }
-  [role="tab"] { border: 0; border-radius: 8px; background: transparent; color: var(--muted, #9a9aa0); padding: 10px; min-height: 44px; }
-  [role="tab"][aria-selected="true"] { color: var(--text, #eee); background: var(--surface, #18181a); }
   .count { font-size: 11px; color: var(--muted, #9a9aa0); margin-left: 5px; }
   .disconnect { background: transparent; border: 0; color: var(--muted, #9a9aa0); font-size: 12px; padding: 12px 8px; }
   .scroll { flex: 1; min-height: 60px; overflow: auto; overscroll-behavior: contain; padding: 8px 20px 16px; scrollbar-width: thin; }
@@ -592,6 +641,26 @@
   .chat-tab[hidden], .scroll[hidden] { display: none; }
   .chat-tab > .plan, .chat-tab > .pending { margin-left: 20px; margin-right: 20px; }
   .ide-chat { position: relative; flex: 1; min-height: 0; }
+  /* La marge basse de l'écran est gérée par la ligne d'état : pas de double espace sous la saisie. */
+  .ide-chat :global(.composer) { padding-bottom: 4px; }
+
+  /* Menu latéral des vues (Conversation, Activité, Réglages). */
+  .drawer-layer { position: absolute; inset: 0; z-index: 40; pointer-events: none; }
+  .drawer-layer.open { pointer-events: auto; }
+  .drawer-scrim { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: #0008; opacity: 0; transition: opacity .2s ease; }
+  .drawer-layer.open .drawer-scrim { opacity: 1; }
+  .drawer {
+    position: absolute; inset: 0 auto 0 0; box-sizing: border-box; width: min(300px, 82vw); display: flex; flex-direction: column; gap: 4px; overflow-y: auto;
+    padding: max(16px, env(safe-area-inset-top)) 12px max(14px, var(--fs-safe-bottom, 0px)); background: var(--bg, #111); border-right: 1px solid var(--border, #343436);
+    transform: translateX(-100%); transition: transform .22s ease;
+  }
+  .drawer-layer.open .drawer { transform: none; }
+  .drawer-head { display: grid; gap: 3px; min-width: 0; padding: 4px 10px 14px; }
+  .drawer-head small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drawer-item { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; text-align: left; font-size: 15px; cursor: pointer; }
+  .drawer-item[aria-current="page"] { background: var(--surface, #18181a); }
+  .drawer-close { margin-top: auto; color: var(--muted, #9a9aa0); }
+  @media (prefers-reduced-motion: reduce) { .drawer, .drawer-scrim { transition: none; } }
   .settings { display: grid; gap: 12px; align-content: start; }
   .settings .panel { max-height: none; margin: 0; }
   .mode select { display: block; width: 100%; margin-top: 6px; }
@@ -616,5 +685,5 @@
   .queue-task p { margin: 6px 0; overflow-wrap: anywhere; }
   .presets { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
   .question textarea { display: block; width: 100%; font-size: 16px; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 12px; background: var(--surface, #18181a); resize: none; }
-  .status { margin: 0; padding: 8px 20px; padding-bottom: max(8px, env(safe-area-inset-bottom)); min-height: 1.4em; font-size: 12px; color: var(--muted, #9a9aa0); flex-shrink: 0; }
+  .status { margin: 0; padding: 4px 20px; padding-bottom: max(8px, var(--fs-safe-bottom, 0px)); min-height: 1.4em; font-size: 12px; color: var(--muted, #9a9aa0); flex-shrink: 0; }
 </style>
