@@ -6,11 +6,9 @@
   import { SessionStore } from "../lib/stores/session.svelte.ts";
   import { parseStoredState, STORE_KEY } from "../lib/utils/state.ts";
   import { installMobileViewport } from "../lib/utils/viewport.ts";
-  import { chatMode, CHAT_FLAG_KEY } from "../lib/utils/ui-flag.ts";
   import { applyTheme } from "../lib/utils/theme.ts";
 
   const session = new SessionStore(createRuntimeSessionFlow());
-  const legacyChat = chatMode(window.location.search, window.localStorage.getItem(CHAT_FLAG_KEY)) === "legacy";
   let stylesReady = $state(false);
   let layout: Promise<typeof import("./AppLayout.svelte")> | undefined;
 
@@ -45,7 +43,7 @@
   {#await loadLayout()}
     <Startup />
   {:then { default: AppLayout }}
-    <AppLayout {legacyChat} tokens={session.tokens} onlogout={() => session.logout()} />
+    <AppLayout tokens={session.tokens} onlogout={() => session.logout()} />
   {:catch}
     <p role="alert">Impossible de charger le chat. Rouvre l’application.</p>
   {/await}

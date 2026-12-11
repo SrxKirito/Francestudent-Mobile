@@ -4,11 +4,8 @@ import { instructionsError, webModeSummary } from "../services/general-settings.
 import type { LocalSettings, LocalSettingsGateway, LocalSettingsPatch, SettingsCatalog } from "../services/local-settings.ts";
 import type { LibraryColumns, Theme, WebSearchMode } from "../types/state.ts";
 import { errorMessage } from "../utils/errors.ts";
-import { chooseInterface } from "../utils/interface-choice.ts";
-import type { InterfaceAction, InterfaceChoice } from "../utils/interface-choice.ts";
 import { defaultAgentValid, modelGroups } from "../utils/model-menu.ts";
 import type { ModelGroup } from "../utils/model-menu.ts";
-import type { UiMode } from "../utils/ui-flag.ts";
 import type { ApiClient } from "../services/api-client.ts";
 import type { WorkspaceEngine } from "../services/workspace-engine.ts";
 import type { SkillsStore } from "./skills.svelte.ts";
@@ -29,26 +26,16 @@ const NATIVE_TABS: readonly SettingsTab[] = ["general"];
 const NOT_READY_WEB = "Charge les listes avec Réessayer avant d’enregistrer.";
 
 export const NOTIFICATIONS_HINT = "Notifications locales en arrière-plan ; pas de notification distante quand l’app est fermée.";
-export const INTERFACE_HINT = "L’interface Svelte 5 est en cours de migration. Tu peux revenir à l’interface classique ici à tout moment.";
+
 
 const LOADING_PREFERENCES = "Chargement des préférences…";
 const LOADING_SUMMARY = "Chargement…";
-
-export interface InterfaceHost {
-  state(): InterfaceChoice;
-  /** Écrit le choix ; renvoie l'adresse à ouvrir, ou `null` si le stockage local est refusé. */
-  apply(choice: InterfaceChoice): string | null;
-  reload(href: string): void;
-}
 
 export interface SettingsDeps {
   service: GeneralSettingsService;
   local: LocalSettingsGateway;
   agents: () => readonly EngineAgent[];
-  interfaceHost: InterfaceHost;
-  /** Ouvre l'onglet demandé dans l'écran classique (moteur historique). */
-  openClassic: (tab: SettingsTab) => void;
-  /** Store de l'onglet Compte ; absent : le Compte s'ouvre dans l'écran classique. */
+  /** Store de l'onglet Compte ; absent : l'onglet n'est pas disponible. */
   account?: AccountStore;
   skills?: SkillsStore;
   api?: ApiClient;
@@ -89,8 +76,6 @@ export class SettingsStore {
   /** Listes lues sur le serveur pour cette ouverture ; `null` tant qu'elles ne sont pas chargées (ou si le chargement a échoué). */
   webLoaded = $state.raw<WebDomainSettings | null>(null);
 
-  interfaceChoice = $state.raw<InterfaceChoice>({ ui: "legacy", chat: false });
-  interfaceStatus = $state(INTERFACE_HINT);
 
   readonly #deps: SettingsDeps;
   #generation = 0;
@@ -103,7 +88,6 @@ export class SettingsStore {
     this.#deps = deps;
     this.settings = deps.local.read();
     this.catalog = deps.local.catalog();
-    this.interfaceChoice = deps.interfaceHost.state();
   }
 
   get fieldsDisabled(): boolean {
@@ -150,12 +134,9 @@ export class SettingsStore {
     return modelGroups(this.#deps.agents());
   }
 
-  /** Ouvre la fenêtre sur l'onglet demandé ; un onglet non migré ouvre l'écran classique à la place. */
-  show(tab: SettingsTab = "general"): void {
-    if (!this.#isNative(tab)) {
-      this.#deps.openClassic(tab);
-      return;
-    }
+  /** Ouvre la fenêtre sur l'onglet demandé ; un onglet indisponible ouvre l'onglet « Général ». */
+  show(requested: SettingsTab = "general"): void {
+    const tab = this.#isNative(requested) ? requested : "general";
     this.#refresh();
     if (this.open) {
       this.#switchTab(tab);
@@ -184,12 +165,7 @@ export class SettingsStore {
   }
 
   selectTab(tab: SettingsTab): void {
-    if (this.#isNative(tab)) {
-      this.#switchTab(tab);
-      return;
-    }
-    this.close();
-    this.#deps.openClassic(tab);
+    if (this.#isNative(tab)) this.#switchTab(tab);
   }
 
   async loadPreferences(): Promise<void> {
@@ -204,6 +180,7 @@ export class SettingsStore {
       const prefs = await this.#deps.service.loadPersonalization(signal);
       if (generation !== this.#generation) return;
       this.#personalizationMode = prefs.webSearchMode;
+      this.webMode = prefs.webSearchMode;
       this.#fileInstructions = prefs.fileInstructions === true;
       this.#apply({ webSearchMode: prefs.webSearchMode });
       this.reasoning = prefs.gptReasoning;
@@ -286,11 +263,24 @@ export class SettingsStore {
     }
   }
 
-  openWeb(): void {
-    if (this.loadState !== "ready" || this.webOpen) return;
+  openWeb(): Promise<void> {
+    if (this.loadState !== "ready" || this.webOpen) return Promise.resolve();
     this.webMode = this.#personalizationMode;
     this.webOpen = true;
-    void this.#loadWeb();
+    return this.#loadWeb();
+  }
+
+  /**
+   * Choix du mode dans la liste déroulante : « Sans restriction » et « Désactivé » s'enregistrent aussitôt ;
+   * « Filtrer les sites » attend que les filtres soient réglés puis enregistrés.
+   */
+  async chooseWebMode(value: string): Promise<void> {
+    if (this.loadState !== "ready" || this.webSaving || this.webLoading) return;
+    if (!this.webOpen) await this.openWeb();
+    this.webMode = value;
+    if (value === "filtered") return;
+    await this.saveWeb();
+    if (this.#personalizationMode !== value) this.webMode = this.#personalizationMode;
   }
 
   closeWeb(): void {
@@ -340,33 +330,8 @@ export class SettingsStore {
     this.statusError = false;
     this.webStatus = "";
     this.#webToken += 1;
-    this.webOpen = false;
-  }
-
-  chooseUi(ui: UiMode): void {
-    this.#chooseInterface({ kind: "ui", ui });
-  }
-
-  toggleChat(): void {
-    this.#chooseInterface({ kind: "chat" });
-  }
-
-  #chooseInterface(action: InterfaceAction): void {
-    const current = this.#deps.interfaceHost.state();
-    const next = chooseInterface(current, action);
-    if (next.ui === current.ui && next.chat === current.chat) return;
-    if (this.#deps.local.busy()) {
-      this.interfaceStatus = "Attends la fin de la réponse en cours avant de changer d’interface.";
-      return;
-    }
-    const href = this.#deps.interfaceHost.apply(next);
-    if (href === null) {
-      this.interfaceStatus = "Changement impossible : le stockage local de l’application est refusé.";
-      this.interfaceChoice = this.#deps.interfaceHost.state();
-      return;
-    }
-    this.interfaceStatus = "Rechargement de l’interface…";
-    this.#deps.interfaceHost.reload(href);
+    // Le mode « filtré » garde ses filtres affichés dans la page pour pouvoir les modifier de nouveau.
+    this.webOpen = result.mode === "filtered";
   }
 
   async #loadWeb(): Promise<void> {
@@ -414,7 +379,6 @@ export class SettingsStore {
   #refresh(): void {
     this.settings = this.#deps.local.read();
     this.catalog = this.#deps.local.catalog();
-    this.interfaceChoice = this.#deps.interfaceHost.state();
   }
 
   #apply(patch: LocalSettingsPatch): void {

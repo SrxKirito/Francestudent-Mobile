@@ -28,6 +28,8 @@
   const format = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 8 });
   const curves = $derived(data.plot ? sampleSimulationPlot(data.plot, values) : []);
   const cursor = $derived(data.plot ? simulationPlotProbe(data.plot, values) : undefined);
+  // Le menu « ⋯ » n'existe que s'il regroupe plusieurs actions : sinon « Réinitialiser » reste directement visible.
+  const hasMenu = $derived(Boolean(data.playback || session?.followUp));
 
   function reset() {
     pause();
@@ -176,6 +178,7 @@
         {#if data.playback}
           <button type="button" class="settings-btn" onclick={togglePlayback}>{playing ? "Mettre en pause" : "Lancer la lecture"}</button>
         {/if}
+        {#if hasMenu}
         <RenderOptions label="Options de la simulation">
         {#if data.playback}
           <label class="speed">Vitesse
@@ -192,6 +195,9 @@
           <button type="button" class="settings-btn" onclick={shareSettings}>Joindre les réglages à ma question</button>
         {/if}
         </RenderOptions>
+        {:else}
+          <button type="button" class="settings-btn" onclick={reset}>Réinitialiser</button>
+        {/if}
         {#if settingsError}<p role="status">Ces réglages dépassent la taille autorisée.</p>{/if}
       </div>
     {/if}

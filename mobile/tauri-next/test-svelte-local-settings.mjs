@@ -1,13 +1,8 @@
 // Tests des réglages locaux (thème, bibliothèque, modèle par défaut, images, recherche web, notifications).
-// Deux implémentations de la même interface `LocalSettingsGateway` passent EXACTEMENT les mêmes tests de contrat :
-//  - `createStorageSettings` : lit/écrit directement `fs-chat-state` (cible finale, sans moteur historique) ;
-//  - `connectSettingsBridge` : passe par `svelte-settings-engine.js` et les fonctions du moteur historique (transition).
+// `createStorageSettings` lit et écrit directement `fs-chat-state` (aucun moteur historique).
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import vm from "node:vm";
 import {
   createStorageSettings,
-  connectSettingsBridge,
   validatePatch,
   IMAGE_MODEL_CATALOG,
   NOTIFICATIONS_UNAVAILABLE
@@ -66,55 +61,8 @@ function directHarness(initial) {
   };
 }
 
-// --- Harnais « pont » : le vrai svelte-settings-engine.js sur de fausses fonctions legacy ---
-const LEGACY_FAKES = `
-const calls = [];
-let store = JSON.parse(__initial);
-const IMAGE_MODELS = JSON.parse(__models);
-const elements = { "completion-notifications-status": { textContent: "" } };
-function $(id) { return elements[id] || null; }
-function saveStore() { calls.push("saveStore"); }
-function applyTheme() { calls.push("applyTheme"); }
-function setLibraryColumns(n) { calls.push("setLibraryColumns:" + n); store.libraryColumns = n; saveStore(); }
-function setDefaultModel(v) { calls.push("setDefaultModel:" + v); store.defaultAgentId = v === "" ? null : Number(v); saveStore(); }
-function applyImageSettingsChange() { calls.push("applyImageSettingsChange"); store.imageToolSynced = null; saveStore(); }
-function applyWebSearchPreference(m) {
-  calls.push("applyWebSearchPreference:" + m);
-  store.webSearchMode = m;
-  if (m === "disabled") store.webSearch = false;
-  saveStore();
-}
-async function toggleCompletionNotifications() {
-  calls.push("toggleCompletionNotifications");
-  store.completionNotifications = !store.completionNotifications;
-  elements["completion-notifications-status"].textContent = store.completionNotifications
-    ? "Notifications locales activées en arrière-plan."
-    : "Notifications désactivées. Si nécessaire, autorise-les dans les réglages iOS.";
-}
-`;
-
-function bridgeHarness(initial, { platform = null, models = LEGACY_MODELS, load = true } = {}) {
-  const context = vm.createContext({ console });
-  context.window = context;
-  context.__initial = JSON.stringify(initial === undefined ? {} : initial);
-  context.__models = JSON.stringify(models);
-  if (platform) context.Capacitor = { getPlatform: () => platform };
-  vm.runInContext(LEGACY_FAKES, context);
-  const run = code => JSON.parse(vm.runInContext(`JSON.stringify(${code})`, context));
-  if (load) vm.runInContext(fs.readFileSync("svelte-settings-engine.js", "utf8"), context);
-  return {
-    name: "pont",
-    context,
-    run,
-    gateway: load ? connectSettingsBridge(context) : null,
-    stored: () => run("store"),
-    calls: () => run("calls")
-  };
-}
-
 const HARNESSES = [
-  { name: "direct", make: initial => directHarness(initial) },
-  { name: "pont", make: initial => bridgeHarness(initial) }
+  { name: "direct", make: initial => directHarness(initial) }
 ];
 
 // --- validatePatch ---------------------------------------------------------------
@@ -169,7 +117,7 @@ await test("catalogue : 5 modèles d'image dans l'ordre du moteur historique", (
   assert.ok(typeof NOTIFICATIONS_UNAVAILABLE === "string" && NOTIFICATIONS_UNAVAILABLE.length > 10);
 });
 
-// --- Contrat commun aux deux implémentations -------------------------------------
+// --- Contrat de l'implémentation -------------------------------------
 for (const { name, make } of HARNESSES) {
   const label = text => `[${name}] ${text}`;
 
@@ -301,15 +249,6 @@ for (const { name, make } of HARNESSES) {
   });
 }
 
-await test("pont : busy reflète la réponse en cours du moteur historique, sans rien modifier", () => {
-  const h = bridgeHarness({});
-  vm.runInContext("var busy = true;", h.context);
-  assert.equal(h.gateway.busy(), true);
-  vm.runInContext("busy = false;", h.context);
-  assert.equal(h.gateway.busy(), false);
-  assert.deepEqual(h.calls(), []);
-});
-
 // --- Implémentation directe : cas propres ----------------------------------------
 await test("direct : retire la session et garde les clés inconnues", () => {
   const h = directHarness({ session: "secret", inconnue: { a: 1 }, theme: "light" });
@@ -341,91 +280,6 @@ await test("direct : le modèle par défaut n'écrase pas l'agent courant", () =
   h.gateway.update({ defaultAgentId: 12 });
   assert.equal(h.stored().agentId, 7);
   assert.equal(h.stored().defaultAgentId, 12);
-});
-
-// --- Pont : cas propres -------------------------------------------------------------
-await test("pont : le script chargé est inerte (aucun appel, rien de modifié)", () => {
-  const h = bridgeHarness({ theme: "light", conversations: [{ id: "c1" }] });
-  assert.deepEqual(h.calls(), []);
-  assert.deepEqual(h.stored(), { theme: "light", conversations: [{ id: "c1" }] });
-  assert.deepEqual(Object.keys(h.context.__fsSettings).sort(), ["busy", "catalog", "instructionsSaved", "read", "toggleNotifications", "update"]);
-});
-
-await test("pont : lire ne change rien et n'appelle aucune fonction du moteur", () => {
-  const h = bridgeHarness({ theme: "dark" });
-  h.gateway.read();
-  h.gateway.catalog();
-  assert.deepEqual(h.calls(), []);
-});
-
-await test("pont : chaque réglage passe par la fonction du moteur historique", () => {
-  const h = bridgeHarness({});
-  h.gateway.update({ theme: "dark" });
-  assert.deepEqual(h.calls(), ["saveStore", "applyTheme"]);
-  h.gateway.update({ libraryColumns: 2 });
-  h.gateway.update({ defaultAgentId: 12 });
-  h.gateway.update({ defaultAgentId: null });
-  h.gateway.update({ webSearchMode: "disabled" });
-  assert.deepEqual(h.calls().filter(call => !call.startsWith("saveStore")), [
-    "applyTheme",
-    "setLibraryColumns:2",
-    "setDefaultModel:12",
-    "setDefaultModel:",
-    "applyWebSearchPreference:disabled"
-  ]);
-});
-
-await test("pont : image et modèle déclenchent un seul rafraîchissement", () => {
-  const h = bridgeHarness({});
-  h.gateway.update({ imageTool: false, imageModel: "gpt-image-2" });
-  assert.equal(h.calls().filter(call => call === "applyImageSettingsChange").length, 1);
-});
-
-await test("pont : correctif invalide → erreur et aucun appel au moteur", () => {
-  const h = bridgeHarness({});
-  const hasMessage = error => typeof error?.message === "string" && error.message.length > 0;
-  assert.throws(() => h.gateway.update({ theme: "dark", libraryColumns: 9 }), /libraryColumns/);
-  assert.deepEqual(h.calls(), []);
-  assert.throws(() => h.context.__fsSettings.update("{pas du json"), hasMessage);
-  assert.throws(() => h.context.__fsSettings.update(JSON.stringify({ theme: "neon" })), /theme/);
-  assert.throws(() => h.context.__fsSettings.update(JSON.stringify([1])), hasMessage);
-  assert.deepEqual(h.calls(), []);
-});
-
-await test("pont : le catalogue et la validation viennent du moteur historique", () => {
-  const models = { ...LEGACY_MODELS, "gpt-image-3": { short: "Trois", name: "GPT Image 3" } };
-  const h = bridgeHarness({}, { models });
-  assert.equal(h.gateway.catalog().imageModels.length, 6);
-  h.gateway.update({ imageModel: "gpt-image-3" });
-  assert.equal(h.gateway.read().imageModel, "gpt-image-3");
-});
-
-await test("pont : notifications sous iOS", async () => {
-  const h = bridgeHarness({}, { platform: "ios" });
-  assert.equal(h.gateway.catalog().notificationsSupported, true);
-  assert.equal(await h.gateway.toggleNotifications(), "Notifications locales activées en arrière-plan.");
-  assert.equal(h.gateway.read().completionNotifications, true);
-  assert.equal(await h.gateway.toggleNotifications(), "Notifications désactivées. Si nécessaire, autorise-les dans les réglages iOS.");
-  const android = bridgeHarness({}, { platform: "android" });
-  assert.equal(android.gateway.catalog().notificationsSupported, false);
-  await assert.rejects(() => android.gateway.toggleNotifications(), /iOS/);
-  assert.deepEqual(android.calls(), []);
-});
-
-await test("pont : non connecté tant que le moteur historique n'a pas chargé le script", () => {
-  assert.equal(connectSettingsBridge(null), null);
-  assert.equal(connectSettingsBridge(undefined), null);
-  assert.equal(connectSettingsBridge({}), null);
-  assert.equal(connectSettingsBridge({ __fsSettings: { read() {} } }), null);
-  const throwing = {};
-  Object.defineProperty(throwing, "__fsSettings", {
-    get() {
-      throw new Error("cross-origin");
-    }
-  });
-  assert.equal(connectSettingsBridge(throwing), null);
-  const h = bridgeHarness({}, { load: false });
-  assert.equal(h.gateway, null);
 });
 
 console.log(`test-svelte-local-settings : ${count} tests réussis`);

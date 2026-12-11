@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import ChatPane from "./ChatPane.svelte";
   import { ChatStore } from "../lib/stores/chat.svelte.ts";
   import type { ChatShell } from "../lib/stores/chat.svelte.ts";
@@ -39,7 +39,7 @@
   let manualOpen = $state(false);
   let pairing = $state(false);
   let scanning = $state(false);
-
+  let scanButton: HTMLButtonElement | undefined = $state();
   let project = $state("Ton espace de travail, à distance");
   let messages = $state.raw<IdeEntry[]>([]);
   let activity = $state.raw<IdeEntry[]>([]);
@@ -240,7 +240,12 @@
         if (withTicket) { scanning = false; await associate(value); }
  else { address = new URL(value).origin; manualOpen = true; status = "QR reconnu. Saisis le PIN affiché sur l’ordinateur."; }
       }
-    } catch (error) { status = errorMessage(error); }
+    } catch (error) {
+      // Échec après un scan (« Connexion à l’ordinateur impossible », caméra refusée…) : retour sur l’écran du scanner, prêt à rescanner.
+      status = errorMessage(error);
+      manualOpen = false; address = ""; pin = "";
+      void tick().then(() => scanButton?.focus());
+    }
     finally { scanning = false; }
   }
   async function cancelScan() { await scanner.cancel(); scanning = false; }
@@ -369,7 +374,7 @@
         <span class="eyebrow">ORDINATEUR + ANDROID</span>
         <h3>Continue là où tu en étais.</h3>
  <p>Retrouve ton agent et ton projet. Envoie une idée, suis les étapes et garde la main sur chaque action.</p>
- {#if scanner.supported}<button type="button" class="ide-btn primary" disabled={scanning || pairing} onclick={scanQr}>Scanner le QR code</button>{/if}
+ {#if scanner.supported}<button type="button" class="ide-btn primary" bind:this={scanButton} disabled={scanning || pairing} onclick={scanQr}>Scanner le QR code</button>{/if}
         <small>Sur l’ordinateur : lance <code>/telephone</code> dans FS-CLI.</small>
       </div>
       <details class="manual" bind:open={manualOpen}>

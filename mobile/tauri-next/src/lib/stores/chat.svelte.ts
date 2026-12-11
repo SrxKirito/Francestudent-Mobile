@@ -98,9 +98,9 @@ export class ChatStore {
   sharesOpen = $state(false);
   sharesView = $state.raw<ShareView | null>(null);
 
-  /** L'iframe historique doit montrer sa propre fenêtre (réglages, projets, bibliothèque…) : la surcouche s'efface. */
+  /** Le chat est affiché dès que la coque et le moteur sont prêts. */
   get visible(): boolean {
-    return this.shell.ready && this.state.ready && !this.state.legacyOverlay;
+    return this.shell.ready && this.state.ready;
   }
 
   #engine: ChatEngine | null = null;

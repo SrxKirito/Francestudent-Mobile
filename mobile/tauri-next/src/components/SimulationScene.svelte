@@ -139,7 +139,7 @@
 </figure>
 
 <style>
-  figure { margin: .85rem 0 0; padding: .7rem; border: 1px solid var(--border); border-radius: .65rem; min-width: 0; }
+  figure { margin: .85rem 0 0; padding: .7rem 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; min-width: 0; }
   figcaption { font-weight: 600; }
   p { margin-block: .35rem; }
   svg { display: block; width: min(100%, 34rem); margin: 0 auto .55rem; border-radius: .55rem; background: var(--surface); touch-action: none; cursor: grab; }

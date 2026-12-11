@@ -175,7 +175,6 @@ export function createIdeChatEngine(port: IdeChatPort, onChange?: () => void): I
     async image() { return null; },
     async resolveImage() { return null; },
     async downloadImage() {},
-    preview() {},
-    lockableConversations: () => []
+    preview() {}
   };
 }

@@ -1,4 +1,4 @@
-// Types du chat Svelte : instantané renvoyé par le pont de l'ancienne interface (svelte-chat-engine.js).
+// Types du chat Svelte : instantané de l'état de la discussion affichée.
 // Aucun import à l'exécution : ce fichier est effacé à la compilation.
 
 import type { EditorFollowUp } from "../services/interactive-app-session.ts";
@@ -84,8 +84,6 @@ export interface ChatState {
   stopping: boolean;
   /** Réponse interrompue à reprendre (conversation.pendingResponse). */
   pending: boolean;
-  /** Une fenêtre de l'ancienne interface (réglages, projets, bibliothèque…) est ouverte. */
-  legacyOverlay: boolean;
   conversationAgent: ConversationAgent | null;
   messages: ChatMessage[];
   composer: ComposerState;

@@ -5,7 +5,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { submitCookie, submitPassword } from "./src/lib/services/login-actions.ts";
-import { uiMode, chatMode, UI_FLAG_KEY, CHAT_FLAG_KEY } from "./src/lib/utils/ui-flag.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -20,41 +19,6 @@ async function test(name, fn) {
   }
 }
 
-
-// --- choix de l'interface ------------------------------------------------------
-await test("Svelte 5 est l'interface par défaut", () => {
-  assert.equal(uiMode("", null), "svelte");
-  assert.equal(uiMode("?autre=1", ""), "svelte");
-  assert.equal(uiMode("", "n'importe quoi"), "svelte");
-  assert.equal(UI_FLAG_KEY, "fs-ui");
-});
-
-await test("l'interface Svelte est activée par défaut et legacy reste accessible", () => {
-  assert.equal(uiMode("?ui=svelte", null), "svelte");
-  assert.equal(uiMode("", "svelte"), "svelte");
-  assert.equal(uiMode("", "legacy"), "legacy");
-  assert.equal(uiMode("?ui=legacy", "svelte"), "legacy");
-  assert.equal(uiMode("?ui=svelte", "legacy"), "svelte");
-  assert.equal(uiMode("?ui=inconnu", "svelte"), "svelte");
-  assert.equal(uiMode("?x=1&ui=svelte", null), "svelte");
-});
-
-// --- sous-drapeau du chat ------------------------------------------------------
-await test("le chat Svelte 5 est activé par défaut", () => {
-  assert.equal(chatMode("", null), "svelte");
-  assert.equal(chatMode("?ui=svelte", null), "svelte");
-  assert.equal(chatMode("", "n'importe quoi"), "svelte");
-  assert.equal(CHAT_FLAG_KEY, "fs-chat");
-});
-
-await test("le chat Svelte est activé par défaut et legacy reste accessible", () => {
-  assert.equal(chatMode("?ui=svelte&chat=svelte", null), "svelte");
-  assert.equal(chatMode("", "svelte"), "svelte");
-  assert.equal(chatMode("", "legacy"), "legacy");
-  assert.equal(chatMode("?chat=legacy", "svelte"), "legacy");
-  assert.equal(chatMode("?chat=svelte", "legacy"), "svelte");
-  assert.equal(chatMode("?chat=inconnu", "svelte"), "svelte");
-});
 
 // --- formulaires de connexion --------------------------------------------------
 function view() {

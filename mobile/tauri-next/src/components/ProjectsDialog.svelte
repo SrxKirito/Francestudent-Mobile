@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import WorkspaceIcon from "./WorkspaceIcon.svelte";
+  import ProjectShares from "./ProjectShares.svelte";
   import type { ApiClient } from "../lib/services/api-client.ts";
   import type { WorkspaceEngine } from "../lib/services/workspace-engine.ts";
   import { listProjects, projectChats, projectForm, projectPath, projectResult } from "../lib/services/projects.ts";
@@ -169,6 +170,7 @@
       </div>
     </form>
     {#if editor.id}
+      {#key editor.id}<ProjectShares {api} projectId={editor.id} {onconfirm} />{/key}
       <button type="button" class="settings-btn danger" disabled={busy} onclick={removeProject}>Supprimer le projet</button>
     {/if}
   {:else}

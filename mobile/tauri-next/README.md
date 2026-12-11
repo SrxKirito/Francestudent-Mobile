@@ -1,11 +1,9 @@
 # Migration Tauri (travail en cours)
 
 La préversion Tauri est distribuée par une source SideStore séparée de
-l’application Capacitor. `npm run dev` et `npm run build` copient l'interface actuelle depuis `mobile/www` dans `public/legacy`
-pour conserver le design existant. L'entrée France IDE et ses scripts sont
-retirés de cette copie pour la version en cours ; la source et les données de
-France IDE restent intactes pour une réintégration ultérieure. La copie est
-générée et non versionnée ; la source existante reste intacte.
+l’application Capacitor. L'application n'affiche plus que l'interface Svelte. `npm run dev` et `npm run build` copient
+seulement `katex` et `logo` depuis `mobile/www` dans `public/legacy` (servis sous `/legacy/…`) ; les feuilles de style
+sont importées directement depuis `mobile/www`. La copie est générée et non versionnée ; la source existante reste intacte.
 
 Un adaptateur expérimental transmet l'échange de cookie et les requêtes API
 JSON au client Rust, avec streaming et annulation. Les fichiers choisis sont

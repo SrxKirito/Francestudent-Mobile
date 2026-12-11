@@ -265,7 +265,7 @@ await test("contre-épreuve : l'ancien core.js relit ce que le TypeScript a écr
     localStorage: local,
     console, Date, JSON, Promise, queueMicrotask
   });
-  vm.runInContext(fs.readFileSync(path.join(here, "public/legacy/js/core.js"), "utf8"), context);
+  vm.runInContext(fs.readFileSync(path.join(here, "..", "www", "js", "core.js"), "utf8"), context);
   await vm.runInContext("initializeConversationStorage()", context);
   const ids = vm.runInContext("store.conversations.map(c => c.id)", context);
   assert.deepEqual([...ids], ["a", "ecrit-par-ts"]);

@@ -130,7 +130,7 @@
 </figure>
 
 <style>
-  figure { margin: .75rem 0 0; padding: .65rem; border: 1px solid var(--border); border-radius: .65rem; }
+  figure { margin: .75rem 0 0; padding: .65rem 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
   figcaption { font-weight: 600; }
   p { margin-block: .35rem; }
   svg { display: block; width: 100%; max-height: 16rem; }

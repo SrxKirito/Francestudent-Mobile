@@ -3,8 +3,6 @@
   import logo from "../../../www/image.png";
   import ConversationMenu from "./ConversationMenu.svelte";
   import Sidebar from "./Sidebar.svelte";
-  import LegacyFrame from "./LegacyFrame.svelte";
-  import { connectLegacyEngine } from "../lib/services/legacy-engine.ts";
   import Startup from "./Startup.svelte";
   import ChatPane from "./ChatPane.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
@@ -44,13 +42,11 @@
   import { ShellStore } from "../lib/stores/shell.svelte.ts";
   import { SkillsStore } from "../lib/stores/skills.svelte.ts";
   import { errorMessage } from "../lib/utils/errors.ts";
-  import { applyInterface } from "../lib/utils/interface-choice.ts";
   import { parseStoredState, STORE_KEY } from "../lib/utils/state.ts";
   import { applyTheme } from "../lib/utils/theme.ts";
 
   interface Props {
     store?: ShellStore;
-    legacyChat?: boolean;
     tokens?: TokenProvider;
     onlogout?: () => Promise<unknown>;
   }
@@ -58,7 +54,6 @@
   let {
     tokens,
     onlogout,
-    legacyChat = false,
     store = new ShellStore({
       width: typeof window === "undefined" ? 390 : window.innerWidth,
       onTheme: theme => applyTheme(theme, document.documentElement)
@@ -70,6 +65,7 @@
   const avatarSrc = $derived(store.avatar && store.avatar !== "image.png" ? store.avatar : logo);
   let projects = $state.raw<{ editId?: string; target?: { id: string; projectId: string | null } } | null>(null);
   let libraryOpen = $state(false);
+  let contextView = $state.raw<{ chatId: string; localId: string } | null>(null);
   let franceIdeOpen = $state(false);
   let settings = $state.raw<SettingsStore | null>(null);
   let chatMemory = $state.raw<ChatMemory | null>(null);
@@ -91,22 +87,7 @@
     preview = file;
   }
 
-  function onFrame(frameWindow: Window | null) {
-    const engine = connectLegacyEngine(frameWindow);
-    if (engine) store.connect(engine);
-    else store.markUnavailable();
-  }
-
-  $effect(() => {
-    if (legacyChat) store.engine?.setLayout(store.layout);
-  });
-
-  $effect(() => {
-    if (legacyChat) store.syncSearch(store.conversations.query);
-  });
-
   onMount(() => {
-    if (legacyChat) return () => store.disconnect();
     if (!tokens) return;
     const sessionTokens = tokens;
     const storage = window.localStorage;
@@ -191,13 +172,7 @@
     });
     settings = new SettingsStore({
       api, workspace, service: createGeneralSettingsService(api), local: localGateway, account, skills,
-      agents: () => store.agents,
-      interfaceHost: {
-        state: () => ({ ui: "svelte", chat: true }),
-        apply: choice => applyInterface(choice, storage, window.location.href),
-        reload: href => { void historyStorage.flush().finally(() => window.location.replace(href)); }
-      },
-      openClassic: () => chat.toast("Cet écran est indisponible dans la session actuelle.", true)
+      agents: () => store.agents
     });
     const shellEngine = createNativeShell({
       api, request, repository, ready: () => ready, agents: () => agents,
@@ -317,6 +292,15 @@
     projects = { target };
   }
 
+  function openContext() {
+    const menu = store.menu;
+    const target = menu ? settings?.workspace?.chatTarget(menu.id) : null;
+    store.closeMenus();
+    if (!menu || !target) { chat.toast("Cette conversation n’est pas encore enregistrée sur le serveur.", true); return; }
+    if (!store.wide) store.drawerOpen = false;
+    contextView = { chatId: target.id, localId: menu.id };
+  }
+
   function openFranceIde() {
     store.closeMenus();
     if (!store.wide) store.drawerOpen = false;
@@ -381,7 +365,7 @@
     function startSwipe(event: TouchEvent) {
       finish(true);
       const target = event.target;
-      if (legacyChat || !store.ready || store.wide || event.touches.length !== 1 || !(target instanceof Element)) return;
+      if (!store.ready || store.wide || event.touches.length !== 1 || !(target instanceof Element)) return;
       if (document.querySelector("dialog[open]") || target.closest("input, textarea, select, label, [contenteditable], [role=option], pre, table, iframe, .visual, .map-surface, .carousel-frame, .preview-image-viewport, .settings-modal, .popover")) return;
       if (window.getSelection()?.isCollapsed === false) return;
       const open = store.drawerOpen;
@@ -449,12 +433,11 @@
 <svelte:window onresize={() => store.resize(window.innerWidth)} />
 <svelte:document onclick={() => store.closeMenus()} />
 
-<div class="app" use:watchDrawer class:fs-native={!legacyChat} class:sidebar-collapsed={store.collapsed} class:booting={!store.ready}>
+<div class="app fs-native" use:watchDrawer class:sidebar-collapsed={store.collapsed} class:booting={!store.ready}>
   {#if !store.unavailable}
     <Sidebar
       open={store.drawerOpen}
       bind:query={store.conversations.query}
-      archive={legacyChat ? store.archive : undefined}
       remoteSearch={store.remoteSearch}
       onsearchcomposition={active => store.composition(active)}
       ontogglearchive={() => store.toggleArchive()}
@@ -476,12 +459,12 @@
       onsearch={() => store.searched()}
       onhistoryscroll={() => store.historyScrolled()}
       onnewchat={() => store.newChat()}
-      onprojects={() => legacyChat ? store.projects() : openProjects()}
-      onlibrary={() => legacyChat ? store.library() : openLibrary()}
-      onfranceide={!legacyChat && franceIdeAvailable() ? openFranceIde : undefined}
-      onprojectsettings={() => legacyChat ? store.projectSettings() : openProjects(true)}
+      onprojects={() => openProjects()}
+      onlibrary={() => openLibrary()}
+      onfranceide={franceIdeAvailable() ? openFranceIde : undefined}
+      onprojectsettings={() => openProjects(true)}
       onleaveproject={() => store.leaveProject()}
-      onsettings={() => legacyChat ? store.settings() : openSettings()}
+      onsettings={() => openSettings()}
       oncollapse={() => store.collapse()}
     />
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -494,25 +477,22 @@
       onpin={() => store.menuAction("togglePin")}
       onrename={() => store.menuAction("renameConversation")}
       onarchive={() => store.menuAction("archiveConversation")}
-      onexport={legacyChat ? undefined : () => {
+      onexport={() => {
         const id = store.menu?.id;
         store.closeMenus();
         if (id) store.engine?.exportConversation?.(id);
       }}
       ondelete={() => store.menuAction("deleteConversation")}
       onproject={settings?.workspace ? moveConversation : undefined}
+      oncontext={settings?.api ? openContext : undefined}
     />
   {/if}
   <main class="main">
-    {#if legacyChat}
-      <LegacyFrame onframe={onFrame} />
-    {:else}
-      {#if !store.ready}<Startup />{/if}
-      <ChatPane {chat} {openPreview} skills={settings?.skillsPanel} />
-      <ToastHost {chat} />
-      <ConfirmDialog {chat} />
-      <ImportDialog {chat} />
-    {/if}
+    {#if !store.ready}<Startup />{/if}
+    <ChatPane {chat} {openPreview} skills={settings?.skillsPanel} />
+    <ToastHost {chat} />
+    <ConfirmDialog {chat} />
+    <ImportDialog {chat} />
   </main>
   {#if projects && settings?.workspace && settings.api}
     {@const workspace = settings.workspace}
@@ -522,6 +502,17 @@
         onconfirm={text => chat.confirm(text)} onclose={() => { projects = null; }} />
     {:catch}
       <p role="alert">Impossible d’ouvrir les projets.</p>
+    {/await}
+  {/if}
+  {#if contextView && settings?.api}
+    {@const api = settings.api}
+    {@const view = contextView}
+    {#await import("./ContextDialog.svelte") then { default: ContextDialog }}
+      <ContextDialog {api} chatId={view.chatId}
+        busy={() => chat.state.busy || (chat.state.id === view.localId && chat.state.pending)}
+        ontoast={(text, error) => chat.toast(text, error)} onclose={() => { contextView = null; }} />
+    {:catch}
+      <p role="alert">Impossible d’ouvrir le contexte.</p>
     {/await}
   {/if}
   {#if franceIdeOpen}
@@ -549,7 +540,7 @@
   {#if settings?.open}
     {@const current = settings}
     {#await import("./SettingsDialog.svelte") then { default: SettingsDialog }}
-      <SettingsDialog store={current} showChatToggle={false} onconfirm={text => chat.confirm(text)}
+      <SettingsDialog store={current} onconfirm={text => chat.confirm(text)}
         onimport={importConversation} onarchives={store.archive.available ? () => { if (!store.archive.open) store.toggleArchive(); } : undefined}>
         {#snippet memoryPanel()}
           {#if chatMemory && store.ready}<LocalMemoryPanel memory={chatMemory} />{/if}

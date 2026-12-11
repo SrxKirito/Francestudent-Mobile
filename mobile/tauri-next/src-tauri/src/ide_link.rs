@@ -89,6 +89,26 @@ pub(crate) fn checked_url(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+/// Message affiché quand la requête n'aboutit pas : la cause réelle (DNS, certificat, refus, délai) remplace
+/// le texte générique, sans jamais inclure l'adresse ni le jeton.
+fn network_failure(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        return "L’ordinateur ne répond pas (délai dépassé). Vérifie que l’IDE est ouvert et qu’IDE Link est actif, puis scanne un nouveau QR code.".into();
+    }
+    let mut cause = String::new();
+    let mut source = std::error::Error::source(error);
+    while let Some(inner) = source {
+        cause = inner.to_string();
+        source = inner.source();
+    }
+    let cause: String = cause.chars().take(160).collect();
+    if cause.is_empty() {
+        "Connexion à l’ordinateur impossible.".into()
+    } else {
+        format!("Connexion à l’ordinateur impossible ({cause}).")
+    }
+}
+
 fn token_is_valid(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= 256
@@ -129,7 +149,7 @@ pub async fn ide_link_request(request: IdeRequest) -> Result<IdeResponse, String
     let mut response = builder
         .send()
         .await
-        .map_err(|_| "Connexion à l’ordinateur impossible.".to_string())?;
+        .map_err(|error| network_failure(&error))?;
     let status = response.status().as_u16();
     let mut bytes: Vec<u8> = Vec::new();
     while let Some(chunk) = response

@@ -24,7 +24,6 @@
   </div>
   <input class="settings-input" type="search" aria-label="Rechercher un skill" placeholder="Rechercher un skill" bind:value={query}>
   {#if skills.error}<p class="settings-error" role="alert">{skills.error}</p>{/if}
-  {#if skills.loading || skills.busy}<p class="settings-hint" role="status">Chargement des skills…</p>{/if}
   {#if !skills.loading && !skills.error && rows.length === 0}<p class="settings-hint">{query ? "Aucun résultat." : "Aucun skill sur ton compte."}</p>{/if}
   {#each rows as skill (skill.id)}
     <article class="settings-item">

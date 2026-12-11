@@ -11,7 +11,6 @@ import { tokens } from "./test-markup-tokens.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const indexHtml = fs.readFileSync(path.join(here, "..", "www", "index.html"), "utf8");
-const interfaceScript = fs.readFileSync(path.join(here, "interface-settings.js"), "utf8");
 
 let count = 0;
 async function test(name, fn) {
@@ -38,7 +37,7 @@ const flat = html => html.replace(/\s+aria-selected="[^"]*"/g, "").replace(/\s+t
 const legacyFrame = slice(indexHtml, '<div id="settings-modal"', "</nav>");
 const legacyGeneral = slice(indexHtml, '<section id="panel-general"', "</section>").replace(' aria-labelledby="tab-general" hidden>', ' aria-labelledby="tab-general">')
   .replace(/<div class="settings-field default-model-field">\s*<button id="settings-image-model-button"[\s\S]*?<div id="settings-image-models"[^>]*><\/div>\s*<\/div>/, "");
-const legacyInterface = [...interfaceScript.split("\n").slice(51, 58).join("\n").matchAll(/'((?:[^'\\]|\\.)*)'/g)].map(match => match[1]).join("");
+
 
 function elements(html) {
   const found = new Map();
@@ -92,8 +91,7 @@ try {
     };
     const never = new Promise(() => {});
     const service = { loadPersonalization: () => never, savePersonalization: () => never, loadWebDomains: () => never, saveWebSettings: () => never };
-    const host = { state: () => choice, apply: () => null, reload() {} };
-    const store = new SettingsStore({ service, local: gateway, agents: () => list, interfaceHost: host, openClassic() {}, account });
+    const store = new SettingsStore({ service, local: gateway, agents: () => list, account });
     store.open = true;
     store.loadState = "ready";
     return store;
@@ -130,6 +128,8 @@ try {
   });
 
   await test("panneau Général : chaque élément à identifiant du legacy existe avec la même balise, les mêmes classes et les mêmes attributs", () => {
+    // Écart voulu : la recherche web n'ouvre plus de fenêtre, sa liste déroulante est directement dans la page.
+    const removedWeb = new Set(["web-settings-open", "web-settings-summary", "web-settings-dialog", "web-settings-title", "web-settings-close", "web-settings-cancel"]);
     const expected = elements(legacyGeneral);
     const actual = elements(panel(build()));
     // Écarts voulus : le textarea n'a pas de maxlength (la limite du serveur, 10 000, est contrôlée à l'enregistrement) ;
@@ -138,6 +138,10 @@ try {
     const keys = ["role", "type", "aria-haspopup", "aria-labelledby", "aria-controls", "aria-label", "aria-expanded", "for", "title", "rows", "placeholder", "data-settings-close"];
     assert.ok(expected.size > 35, "le legacy doit exposer beaucoup d'identifiants");
     for (const [id, legacy] of expected) {
+      if (removedWeb.has(id)) {
+ assert.ok(!actual.has(id), `#${id} ne doit plus exister`);
+ continue;
+      }
       const modern = actual.get(id);
       assert.ok(modern, `élément manquant : #${id}`);
       if (id === "web-search-mode" || id === "web-filter-type") {
@@ -157,7 +161,9 @@ try {
   });
 
   await test("panneau Général : tous les textes du legacy, dans le même ordre", () => {
-    const wanted = texts(legacyGeneral);
+    // Écart voulu : le lien et la fenêtre « Recherche web » du legacy sont remplacés par une liste déroulante dans la page.
+    const withoutWebDialog = legacyGeneral.replace(/<dialog id="web-settings-dialog"[\s\S]*?<\/dialog>/, "").replace(/<button id="web-settings-open"[\s\S]*?<\/button>/, "");
+    const wanted = texts(withoutWebDialog);
     const got = texts(panel(build()));
     let position = 0;
     for (const text of wanted) {
@@ -167,26 +173,22 @@ try {
     }
   });
 
-  await test("section Interface : même balisage que interface-settings.js, placée après le choix des colonnes", () => {
-    const store = build();
-    const out = panel(store);
-    const section = slice(out, '<section class="tauri-interface-choice"', "</section>");
-    const expected = legacyInterface.replace(/aria-checked="false"><span>Interface classique/, 'aria-checked="false"><span>Interface classique');
-    const normalize = value => tokens(value.replace(/<section[^>]*>|<\/section>/g, "").replace(/\s+aria-checked="[^"]*"/g, "").replace(/\s+hidden(?=[\s>])/g, ""));
-    assert.deepEqual(normalize(section), normalize(expected));
-    assert.ok(out.indexOf('class="library-layout-choices"') < out.indexOf("tauri-interface-choice"));
-    assert.ok(out.indexOf("tauri-interface-choice") < out.indexOf(">Notifications<"));
+  await test("aucun choix d'interface : Svelte est la seule interface", () => {
+    const out = panel(build());
+    assert.ok(!out.includes("tauri-interface-choice"));
+    assert.ok(!out.includes("data-ui-choice"));
+    assert.ok(!out.includes("Interface classique"));
   });
 
-  await test("section Interface : choix courant, bouton du nouveau chat visible seulement avec l'interface Svelte", () => {
-    const svelte = slice(panel(build({ choice: { ui: "svelte", chat: true } })), '<section class="tauri-interface-choice"', "</section>");
-    assert.ok(/data-ui-choice="svelte"[^>]*aria-checked="true"/.test(svelte) || /aria-checked="true"[^>]*data-ui-choice="svelte"/.test(svelte));
-    assert.ok(/data-ui-choice="legacy"[^>]*aria-checked="false"/.test(svelte) || /aria-checked="false"[^>]*data-ui-choice="legacy"/.test(svelte));
-    const chatOn = svelte.match(/<button[^>]*data-ui-chat[^>]*>/)[0];
-    assert.ok(/aria-checked="true"/.test(chatOn) && !/\shidden/.test(chatOn));
-    const classic = slice(panel(build({ choice: { ui: "legacy", chat: false } })), '<section class="tauri-interface-choice"', "</section>");
-    const chatOff = classic.match(/<button[^>]*data-ui-chat[^>]*>/)[0];
-    assert.ok(/\shidden/.test(chatOff) && /aria-checked="false"/.test(chatOff));
+  await test("recherche web : liste déroulante directe, comme la réflexion, avec le mode du compte coché", () => {
+    const store = build();
+    store.webMode = "disabled";
+    const out = panel(store);
+    assert.ok(/id="web-search-mode"[^>]*aria-haspopup="listbox"[^>]*aria-expanded="false"/.test(out));
+    assert.ok(/id="web-search-mode-label"[^>]*>Désactivé</.test(out));
+    const options = [...out.matchAll(/<button[^>]*data-value="(open|filtered|disabled)"[^>]*>/g)].map(match => [match[1], /aria-selected="true"/.test(match[0])]);
+    assert.deepEqual(options, [["open", false], ["filtered", false], ["disabled", true]]);
+    assert.ok(/id="web-search-mode-menu"[^>]*>|<div[^>]*id="web-search-mode-menu"/.test(out));
   });
 
   await test("thème et colonnes : un seul bouton coché, colonnes avec tabindex 0 / -1", () => {
@@ -245,7 +247,7 @@ try {
     store.status = "Chargement des préférences…";
     const out = panel(store);
     assert.ok(/id="personalization-fields"[^>]*\sdisabled/.test(out));
-    assert.ok(/id="web-settings-open"[^>]*\sdisabled/.test(out));
+    assert.ok(/id="web-search-mode"[^>]*\sdisabled/.test(out));
     assert.ok(/id="personalization-status"[^>]*>Chargement des préférences…</.test(out));
     assert.ok(!/id="personalization-status"[^>]*general-status-error/.test(out));
     assert.ok(/id="personalization-retry"[^>]*\shidden/.test(out));
@@ -255,14 +257,15 @@ try {
     const store = build();
     store.reasoning = "high";
     store.instructions = "Sois <bref> & clair.";
-    store.webSummary = "Sites filtrés";
+    store.webMode = "filtered";
     const out = panel(store);
     assert.ok(!/id="personalization-fields"[^>]*\sdisabled/.test(out));
-    assert.ok(!/id="web-settings-open"[^>]*\sdisabled/.test(out));
+    assert.ok(!/id="web-search-mode"[^>]*\sdisabled/.test(out));
     assert.ok(/id="gpt-reasoning-label"[^>]*>Élevé</.test(out));
     assert.ok(/id="gpt-reasoning"[^>]*value="high"/.test(out));
     assert.ok(/data-reasoning="high"[^>]*aria-selected="true"/.test(out) && /data-reasoning="none"[^>]*aria-selected="false"/.test(out));
-    assert.ok(/id="web-settings-summary">Sites filtrés</.test(out));
+    assert.ok(/id="web-search-mode-label"[^>]*>Filtrer les sites</.test(out));
+    assert.ok(!out.includes("web-settings-dialog") && !out.includes("web-settings-open"), "plus de fenêtre : la liste est directement dans la page");
     const area = out.slice(out.indexOf('<textarea id="custom-instructions"'), out.indexOf("</textarea>") + 11);
     // Svelte échappe « < » et « & » dans le contenu d'un textarea ; « > » reste tel quel, sans risque dans ce contexte.
     assert.ok(out.includes("Sois &lt;bref> &amp; clair."), `le texte des instructions est échappé : ${area}`);
@@ -567,7 +570,7 @@ try {
   await test("le test détecte un écart : un texte ou une classe modifiés ne passent pas", () => {
     const out = panel(build());
     assert.notDeepEqual(texts(out.replace("Apparence", "Aspect")), texts(legacyGeneral));
-    assert.notEqual(classes(elements(out.replace('class="settings-btn primary"', 'class="settings-btn"')).get("personalization-save").attrs.class), classes(elements(legacyGeneral).get("personalization-save").attrs.class));
+    assert.notEqual(classes(elements(out.replace('id="personalization-save" class="settings-btn primary"', 'id="personalization-save" class="settings-btn"')).get("personalization-save").attrs.class), classes(elements(legacyGeneral).get("personalization-save").attrs.class));
   });
 
   console.log(`${count} tests de balisage de la fenêtre Paramètres : OK`);

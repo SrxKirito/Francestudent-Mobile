@@ -1,4 +1,4 @@
-<!-- Chat Svelte : barre du haut, messages, saisie. Posé par-dessus l'iframe historique, qui reste le moteur (voir ChatStore). -->
+<!-- Chat Svelte : barre du haut, messages, saisie (voir ChatStore). -->
 <script lang="ts">
   import { tick } from "svelte";
   import ChatComposer from "./ChatComposer.svelte";

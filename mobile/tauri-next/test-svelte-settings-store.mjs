@@ -1,5 +1,5 @@
-// Store de Paramètres > Général : même enchaînement et mêmes messages que general-settings.js / interface-settings.js.
-// Dépendances injectées (service, réglages locaux, agents, interface) : aucun réseau, aucun moteur historique.
+// Store de Paramètres > Général : même enchaînement et mêmes messages que general-settings.js.
+// Dépendances injectées (service, réglages locaux, agents) : aucun réseau, aucun moteur historique.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,7 +48,7 @@ const server = await createServer({
 });
 
 try {
-  const { SettingsStore, NOTIFICATIONS_HINT, INTERFACE_HINT } = await server.ssrLoadModule("/src/lib/stores/settings.svelte.ts");
+  const { SettingsStore, NOTIFICATIONS_HINT } = await server.ssrLoadModule("/src/lib/stores/settings.svelte.ts");
 
   function harness(options = {}) {
     const calls = [];
@@ -87,25 +87,11 @@ try {
         return { ok: true, mode: form.mode, domains: null };
       }
     };
-    const host = {
-      choice: { ui: "svelte", chat: false },
-      applied: null,
-      reloaded: null,
-      refuse: false,
-      state: () => host.choice,
-      apply(choice) {
-        host.applied = choice;
-        return host.refuse ? null : "/?ui=svelte&chat=1";
-      },
-      reload(href) {
-        host.reloaded = href;
-      }
-    };
     const opened = [];
     const accountCalls = [];
     const account = options.withAccount === false ? undefined : { activate: () => void accountCalls.push("activate"), stop: () => void accountCalls.push("stop") };
-    const store = new SettingsStore({ service, local: gateway, agents: () => agents, interfaceHost: host, openClassic: tab => opened.push(tab), account });
-    return { store, calls, gateway, service, host, opened, accountCalls, setLocal: patch => (local = { ...local, ...patch }) };
+    const store = new SettingsStore({ service, local: gateway, agents: () => agents, account });
+    return { store, calls, gateway, service, accountCalls, setLocal: patch => (local = { ...local, ...patch }) };
   }
 
   async function opened() {
@@ -264,27 +250,22 @@ try {
     assert.equal(h.store.webSummary, "Sites filtrés");
   });
 
-  await test("onglets : Compte et Général sont natifs, Skills et MCP ouvrent l'écran classique", async () => {
+  await test("onglets : un onglet indisponible ouvre « Général », sans effet sur une fenêtre déjà ouverte", async () => {
     const h = harness();
     h.store.show("skills");
-    assert.deepEqual(h.opened, ["skills"]);
-    assert.equal(h.store.open, false, "la fenêtre Svelte ne s'ouvre pas pour un onglet non migré");
-    h.store.show();
     await tick();
     assert.equal(h.store.open, true);
+    assert.equal(h.store.tab, "general", "Skills n'a pas de store : la fenêtre s'ouvre sur Général");
     h.store.selectTab("mcp");
-    assert.deepEqual(h.opened, ["skills", "mcp"]);
-    assert.equal(h.store.open, false);
-    h.store.show();
-    h.store.selectTab("general");
     assert.equal(h.store.open, true);
+    assert.equal(h.store.tab, "general", "MCP indisponible : la sélection est ignorée");
+    h.store.selectTab("general");
     assert.equal(h.store.tab, "general");
   });
 
   await test("onglet Compte : natif, s'active à l'ouverture et à la sélection, s'arrête à la fermeture et au changement d'onglet", async () => {
     const h = harness();
     h.store.show("account");
-    assert.deepEqual(h.opened, [], "aucun écran classique pour le Compte");
     assert.equal(h.store.open, true);
     assert.equal(h.store.tab, "account");
     assert.deepEqual(h.accountCalls, ["activate"]);
@@ -310,11 +291,12 @@ try {
     assert.deepEqual(h.accountCalls, ["activate", "stop"]);
   });
 
-  await test("sans store Compte : l'onglet Compte retombe sur l'écran classique", async () => {
+  await test("sans store Compte : l'onglet Compte ouvre « Général »", async () => {
     const h = harness({ withAccount: false });
     h.store.show("account");
-    assert.deepEqual(h.opened, ["account"]);
-    assert.equal(h.store.open, false);
+    assert.equal(h.store.open, true);
+    assert.equal(h.store.tab, "general");
+    assert.deepEqual(h.accountCalls, []);
   });
 
   await test("réglages locaux : thème, colonnes, modèle par défaut, image ; relecture après écriture ; erreur affichée", async () => {
@@ -528,34 +510,47 @@ try {
     assert.equal(h.store.webOpen, false);
   });
 
-  await test("interface : choix inchangé sans effet, refus pendant une réponse, stockage refusé, rechargement", async () => {
+  await test("recherche web (liste déroulante) : « Désactivé » s'enregistre aussitôt et la page reste ouverte", async () => {
     const h = await opened();
-    assert.equal(h.store.interfaceStatus, INTERFACE_HINT);
-    assert.equal(INTERFACE_HINT, "L’interface Svelte 5 est en cours de migration. Tu peux revenir à l’interface classique ici à tout moment.");
-    assert.deepEqual(h.store.interfaceChoice, { ui: "svelte", chat: false });
-    h.store.chooseUi("svelte");
-    assert.equal(h.host.applied, null, "inchangé");
-    h.gateway.isBusy = true;
-    h.store.chooseUi("legacy");
-    assert.equal(h.store.interfaceStatus, "Attends la fin de la réponse en cours avant de changer d’interface.");
-    assert.equal(h.host.applied, null);
-    h.gateway.isBusy = false;
-    h.host.refuse = true;
-    h.store.chooseUi("legacy");
-    assert.deepEqual(h.host.applied, { ui: "legacy", chat: false });
-    assert.equal(h.store.interfaceStatus, "Changement impossible : le stockage local de l’application est refusé.");
-    assert.equal(h.host.reloaded, null);
-    h.host.refuse = false;
-    h.store.chooseUi("legacy");
-    assert.equal(h.store.interfaceStatus, "Rechargement de l’interface…");
-    assert.equal(h.host.reloaded, "/?ui=svelte&chat=1");
+    await h.store.chooseWebMode("disabled");
+    const form = h.calls.find(call => call[0] === "saveWebSettings")[1];
+    assert.equal(form.mode, "disabled");
+    assert.equal(h.store.webMode, "disabled");
+    assert.equal(h.store.webSummary, "Désactivé");
+    assert.equal(h.store.status, "Préférences de recherche web enregistrées.");
+    assert.equal(h.store.webOpen, false);
   });
 
-  await test("interface : l'interrupteur du nouveau chat bascule le chat Svelte", async () => {
+  await test("recherche web (liste déroulante) : « Filtrer les sites » attend l'enregistrement des filtres, puis les garde affichés", async () => {
     const h = await opened();
-    h.store.toggleChat();
-    assert.deepEqual(h.host.applied, { ui: "svelte", chat: true });
-    assert.equal(h.host.reloaded, "/?ui=svelte&chat=1");
+    await h.store.chooseWebMode("open");
+    h.calls.length = 0;
+    await h.store.chooseWebMode("filtered");
+    assert.equal(h.calls.some(call => call[0] === "saveWebSettings"), false, "aucun enregistrement avant les réglages des filtres");
+    assert.equal(h.store.webMode, "filtered");
+    assert.equal(h.store.webOpen, true);
+    assert.equal(h.store.webReady, true);
+    await h.store.saveWeb();
+    assert.equal(h.calls.find(call => call[0] === "saveWebSettings")[1].mode, "filtered");
+    assert.equal(h.store.webOpen, true, "les filtres restent modifiables");
+    await h.store.saveWeb();
+    assert.equal(h.calls.filter(call => call[0] === "saveWebSettings").length, 2, "un deuxième enregistrement reste possible");
+  });
+
+  await test("recherche web (liste déroulante) : échec d'enregistrement → le mode affiché revient à celui du compte, message visible", async () => {
+    const h = await opened();
+    h.service.saveWebSettings = async () => ({ ok: false, message: "Refusé par le serveur", domains: null });
+    await h.store.chooseWebMode("disabled");
+    assert.equal(h.store.webMode, "filtered", "mode du compte");
+    assert.equal(h.store.webStatus, "Refusé par le serveur");
+    assert.equal(h.store.webStatusError, true);
+  });
+
+  await test("recherche web (liste déroulante) : ignoré tant que les préférences ne sont pas chargées", async () => {
+    const h = harness();
+    await h.store.chooseWebMode("disabled");
+    assert.equal(h.calls.some(call => call[0] === "saveWebSettings"), false);
+    assert.equal(h.store.webOpen, false);
   });
 } finally {
   await server.close();

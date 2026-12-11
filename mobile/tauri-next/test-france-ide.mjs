@@ -293,7 +293,7 @@ await test("branchement natif : commandes Rust, plugin caméra, capacité Androi
   assert.match(runtime, /iPhone\|iPad/, "France IDE doit être proposé sur iPhone et iPad");
   assert.match(runtime, /return "iPhone"/);
   assert.ok(capability.permissions.includes("barcode-scanner:allow-scan"));
-  assert.match(read("./src/components/AppLayout.svelte"), /onfranceide=\{!legacyChat && franceIdeAvailable\(\)/);
+  assert.match(read("./src/components/AppLayout.svelte"), /onfranceide=\{franceIdeAvailable\(\)/);
   assert.match(read("./src/components/Sidebar.svelte"), /\{#if onfranceide\}/);
   assert.ok(!/connect-src[^;"]*(trycloudflare|ntfy)/.test(read("./src-tauri/tauri.conf.json")), "aucune requête de la page : tout passe par Rust");
 });

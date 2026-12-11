@@ -17,7 +17,6 @@
 
   interface Props {
     store: SettingsStore;
-    showChatToggle?: boolean;
     onarchives?: () => void;
     onimport?: () => void;
     conversations?: Snippet;
@@ -40,10 +39,9 @@
   const COLUMNS: readonly LibraryColumns[] = [1, 2, 3, 4];
   const UNAVAILABLE = "Ce modèle est indisponible pour le moment.";
 
-  let { store, showChatToggle = true, onarchives, onimport, conversations, memoryPanel, archivePage, onconfirm = async () => false }: Props = $props();
+  let { store, onarchives, onimport, conversations, memoryPanel, archivePage, onconfirm = async () => false }: Props = $props();
 
   let menu: MenuId | null = $state(null);
-  let webDialog: HTMLDialogElement | undefined = $state();
   let settingsPanels: HTMLDivElement | undefined = $state();
   let opener: HTMLElement | null = null;
 
@@ -52,6 +50,7 @@
   const current = $derived(valid ? groups.flatMap(group => group.agents).find(agent => agent.id === store.settings.defaultAgentId) ?? null : null);
   const reasoningIndex = $derived(Math.max(0, REASONING_LEVELS.findIndex(level => level.value === store.reasoning)));
   const reasoningLabel = $derived(REASONING_LEVELS[reasoningIndex].label);
+  const webModeLabel = $derived(WEB_MODES.find(option => option.value === store.webMode)?.label ?? "");
   const compressionLevel = $derived(COMPRESSION_LEVELS.find(level => level.value === store.compression) ?? COMPRESSION_LEVELS[0]);
 
   // Ouverture : bloque le défilement de la page, mémorise l'élément focalisé, met le focus sur « Fermer ».
@@ -69,15 +68,9 @@
     };
   });
 
-  // Sous-dialogue « Recherche web » : piloté par le store.
+  // Mode « Sites filtrés » déjà enregistré : les listes du compte se chargent dès l'affichage pour pouvoir être modifiées.
   $effect(() => {
-    const el = webDialog;
-    if (!el) return;
-    if (store.webOpen && !el.open) el.showModal();
-    else if (!store.webOpen && el.open) {
-      if (menu === "web-mode" || menu === "web-filter") menu = null;
-      el.close();
-    }
+    if (store.open && store.tab === "general" && store.loadState === "ready" && store.webMode === "filtered" && !store.webOpen && !store.webLoaded) void store.openWeb();
   });
 
   function focusButton(id: MenuId) {
@@ -112,7 +105,7 @@
   function pickWebOption(id: "web-mode" | "web-filter", value: string) {
     if (id === "web-mode") {
       const option = WEB_MODES.find(item => item.value === value);
-      if (option) store.webMode = option.value;
+      if (option) void store.chooseWebMode(option.value);
     } else {
       const option = WEB_FILTERS.find(item => item.value === value);
       if (option) store.webFilterType = option.value;
@@ -206,15 +199,12 @@
         focusButton(id);
         return;
       }
-      if (store.webOpen || (event.target instanceof Element && event.target.closest("dialog[open]"))) return;
+      if (event.target instanceof Element && event.target.closest("dialog[open]")) return;
       event.preventDefault();
       store.close();
       return;
     }
-    if (store.webOpen || (event.target instanceof Element && event.target.closest("dialog[open]"))) {
-      if (menu === "web-mode" || menu === "web-filter") navigate(event);
-      return;
-    }
+    if (event.target instanceof Element && event.target.closest("dialog[open]")) return;
     if (event.key === "Tab") trap(event);
     else navigate(event);
   }
@@ -236,10 +226,6 @@
     void store.saveWeb();
   }
 
-  function cancelWeb(event: Event) {
-    event.preventDefault();
-    store.closeWeb();
-  }
 </script>
 
 <svelte:document onkeydown={onKeydown} onclick={onDocumentClick} />
@@ -334,15 +320,6 @@
                   <button type="button" class="theme-choice library-layout-choice" data-library-columns={String(columns)} role="radio" aria-checked={active ? "true" : "false"} tabindex={active ? 0 : -1} onclick={() => store.setLibraryColumns(columns)} onkeydown={event => columnKey(event, columns)}><span class="library-layout-sample" style={"--sample-columns:" + columns} aria-hidden="true">{#each { length: columns * 3 } as _, cell (cell)}<i></i>{/each}</span><span>{columns === 1 ? "1 colonne" : columns + " colonnes"}</span></button>
                 {/each}
               </div>
-              <section class="tauri-interface-choice">
-                <h3 class="settings-section-title" id="tauri-interface-label">Interface</h3>
-                <div class="theme-choices tauri-interface-choices" style="grid-template-columns: repeat(2, 1fr)" role="radiogroup" aria-labelledby="tauri-interface-label">
-                  <button type="button" class="theme-choice" data-ui-choice="legacy" role="radio" aria-checked={store.interfaceChoice.ui === "legacy" ? "true" : "false"} onclick={() => store.chooseUi("legacy")}><span>Interface classique</span></button>
-                  <button type="button" class="theme-choice" data-ui-choice="svelte" role="radio" aria-checked={store.interfaceChoice.ui === "svelte" ? "true" : "false"} onclick={() => store.chooseUi("svelte")}><span>Interface Svelte 5 (bêta)</span></button>
-                </div>
-                {#if showChatToggle}<button type="button" class="settings-btn small" data-ui-chat role="switch" aria-checked={store.interfaceChoice.chat ? "true" : "false"} hidden={store.interfaceChoice.ui !== "svelte"} onclick={() => store.toggleChat()}>Utiliser aussi le nouveau chat (bêta)</button>{/if}
-                <p class="settings-hint" data-ui-status role="status">{store.interfaceStatus}</p>
-              </section>
               <h3 class="settings-section-title">Notifications</h3>
               <button id="completion-notifications" type="button" class="settings-btn" disabled={!store.catalog.notificationsSupported || store.notificationsBusy} onclick={() => void store.toggleNotifications()}>{store.settings.completionNotifications ? "Désactiver les notifications" : "Activer les notifications"}</button>
               <p id="completion-notifications-status" class="settings-hint" role="status">{store.notificationsStatus}</p>
@@ -388,7 +365,29 @@
               </div>
               <div class="general-section">
                 <h3 class="settings-section-title">Outils</h3>
-                <button id="web-settings-open" class="general-setting-link" type="button" disabled={store.loadState !== "ready"} onclick={() => store.openWeb()}><strong>Recherche web</strong><span><span id="web-settings-summary">{store.webSummary}</span> <span aria-hidden="true">›</span></span></button>
+         <div class="general-setting-row">
+    <div><span id="web-search-mode-title"><strong>Recherche web</strong></span><p class="settings-hint">Autorise le modèle à consulter des sites web.</p></div>
+    <div class="settings-field default-model-field reasoning-field">
+      <button type="button" id="web-search-mode" class="model-button default-model-button" aria-haspopup="listbox" aria-controls="web-search-mode-menu" aria-expanded={menu === "web-mode" ? "true" : "false"} aria-labelledby="web-search-mode-title web-search-mode-label" disabled={store.loadState !== "ready" || store.webSaving} onclick={() => void toggleMenu("web-mode")}><span class="model-name"><span id="web-search-mode-label" class="model-title">{webModeLabel}</span></span>{@render caret()}</button>
+      <div id="web-search-mode-menu" class="popover model-menu default-model-menu" class:hidden={menu !== "web-mode"} role="listbox" aria-labelledby="web-search-mode-title">
+        {#each WEB_MODES as option (option.value)}
+   <button type="button" class="model-option" role="option" data-value={option.value} aria-selected={store.webMode === option.value ? "true" : "false"} onclick={() => pickWebOption("web-mode", option.value)}><span>{option.label}</span>{#if store.webMode === option.value}{@render check()}{/if}</button>
+ {/each}
+      </div>
+           </div>
+  </div>
+         <form id="web-settings-form" class="settings-form" onsubmit={submitWeb}>
+    <fieldset id="web-settings-fields" disabled={store.webFieldsDisabled}>
+      <div id="web-domain-options" class="general-section" hidden={store.webMode !== "filtered"}>{@render webPicker("web-filter", "Filtre", WEB_FILTERS, store.webFilterType)}
+        <label id="web-allowed-field" class="settings-label" hidden={store.webFilterType !== "allowlist"}>Sites autorisés<textarea id="web-allowed-domains" class="settings-input" rows="5" placeholder={"wikipedia.org\nfrancestudent.org"} bind:value={store.webAllowed}></textarea></label>
+        <label id="web-blocked-field" class="settings-label" hidden={store.webFilterType !== "blocklist"}>Sites exclus<textarea id="web-blocked-domains" class="settings-input" rows="5" placeholder="exemple.com" bind:value={store.webBlocked}></textarea></label>
+        <p class="settings-hint">Un domaine par ligne, sans chemin ni paramètres.</p>
+        <button type="submit" id="web-settings-save" class="settings-btn primary" disabled={store.webSaveDisabled}>Enregistrer les filtres</button>
+      </div>
+    </fieldset>
+    <p id="web-settings-status" class="settings-hint" class:general-status-error={store.webStatusError} role="status" aria-live="polite">{store.webStatus}</p>
+    <button type="button" id="web-settings-retry" class="settings-btn" hidden={!store.webRetryVisible} onclick={() => store.reloadWeb()}>Réessayer</button>
+         </form>
               </div>
               <form id="personalization-form" class="settings-form general-section" onsubmit={submitPreferences}>
                 <fieldset id="personalization-fields" disabled={store.fieldsDisabled}>
@@ -433,22 +432,6 @@
                 <p class="settings-hint general-status-error" role="alert">{store.localError}</p>
               {/if}
               {@render memoryPanel?.()}
-              <dialog id="web-settings-dialog" class="mcp-wizard" aria-labelledby="web-settings-title" bind:this={webDialog} oncancel={cancelWeb}>
-                <header class="mcp-wizard-head"><h3 id="web-settings-title">Recherche web</h3><button type="button" id="web-settings-close" class="settings-icon-btn" aria-label="Fermer" onclick={() => store.closeWeb()}>×</button></header>
-                <form id="web-settings-form" class="settings-form" onsubmit={submitWeb}>
-                  <fieldset id="web-settings-fields" disabled={store.webFieldsDisabled}>
-                    {@render webPicker("web-mode", "Accès au web", WEB_MODES, store.webMode)}
-                    <div id="web-domain-options" class="general-section" hidden={store.webMode !== "filtered"}>{@render webPicker("web-filter", "Filtre", WEB_FILTERS, store.webFilterType)}
-                      <label id="web-allowed-field" class="settings-label" hidden={store.webFilterType !== "allowlist"}>Sites autorisés<textarea id="web-allowed-domains" class="settings-input" rows="5" placeholder={"wikipedia.org\nfrancestudent.org"} bind:value={store.webAllowed}></textarea></label>
-                      <label id="web-blocked-field" class="settings-label" hidden={store.webFilterType !== "blocklist"}>Sites exclus<textarea id="web-blocked-domains" class="settings-input" rows="5" placeholder="exemple.com" bind:value={store.webBlocked}></textarea></label>
-                      <p class="settings-hint">Un domaine par ligne, sans chemin ni paramètres.</p>
-                    </div>
-                    <footer class="mcp-wizard-footer"><button type="button" id="web-settings-cancel" class="settings-btn" onclick={() => store.closeWeb()}>Annuler</button><button type="submit" id="web-settings-save" class="settings-btn primary" disabled={store.webSaveDisabled}>Enregistrer</button></footer>
-                  </fieldset>
-                  <p id="web-settings-status" class="settings-hint" class:general-status-error={store.webStatusError} role="status" aria-live="polite">{store.webStatus}</p>
-                  <button type="button" id="web-settings-retry" class="settings-btn" hidden={!store.webRetryVisible} onclick={() => store.reloadWeb()}>Réessayer</button>
-                </form>
-              </dialog>
             </section>
           {:else if store.tab === "account" && store.accountPanel}
             <AccountPanel account={store.accountPanel}>

@@ -14,10 +14,11 @@
     onarchive?: () => void;
     onexport?: () => void;
     onproject?: () => void;
+    oncontext?: () => void;
     ondelete: () => void;
   }
 
-  let { open, pinned, archivable = false, anchor, onpin, onrename, onarchive, onexport, onproject, ondelete }: Props = $props();
+  let { open, pinned, archivable = false, anchor, onpin, onrename, onarchive, onexport, onproject, oncontext, ondelete }: Props = $props();
 
   let menu: HTMLDivElement | undefined = $state();
 
@@ -43,5 +44,6 @@
   {#if onexport}<button type="button" class="menu-item" role="menuitem" onclick={onexport}>Exporter le texte (JSON)</button>{/if}
   {#if archivable}<button type="button" class="menu-item" role="menuitem" onclick={onarchive}>Archiver</button>{/if}
   {#if onproject}<button type="button" id="conv-project" class="menu-item" role="menuitem" onclick={onproject}>Déplacer vers un projet</button>{/if}
+  {#if oncontext}<button type="button" id="conv-context" class="menu-item" role="menuitem" onclick={oncontext}>Contexte et compaction</button>{/if}
   <button type="button" id="conv-delete" class="menu-item danger" role="menuitem" onclick={ondelete}>Supprimer</button>
 </div>

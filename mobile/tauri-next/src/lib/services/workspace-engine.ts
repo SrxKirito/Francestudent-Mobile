@@ -70,15 +70,6 @@ export interface WorkspaceEngine {
   pendingAction(id: string, action: "resume" | "cancel"): Promise<void>;
 }
 
-export function connectWorkspaceEngine(frame: Window | null): WorkspaceEngine | null {
-  try {
-    const engine = (frame as (Window & { __fsWorkspace?: WorkspaceEngine }) | null)?.__fsWorkspace;
-    return typeof engine?.watchFiles === "function" ? engine : null;
-  } catch {
-    return null;
-  }
-}
-
 export function formatBytes(bytes?: number): string {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "Non communiqué";
   const units = ["o", "Ko", "Mo", "Go", "To"];

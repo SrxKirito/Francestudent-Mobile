@@ -148,7 +148,6 @@
     <button type="button" class="settings-btn" disabled={busy} onclick={() => void run(refresh)}>Actualiser</button>
   </div>
   {#if message}<p class="settings-error" role="alert">{message}</p>{/if}
-  {#if busy}<p class="settings-hint" role="status">Opération en cours…</p>{/if}
   {#if !busy && !message && !rows.length}<p class="settings-hint">Aucun serveur MCP.</p>{/if}
   {#each rows as server (server.id)}
     <article class="settings-item" data-mcp-id={server.id}>

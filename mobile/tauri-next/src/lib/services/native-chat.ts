@@ -1134,7 +1134,6 @@ export function createNativeChatEngine(options: NativeChatOptions): NativeChatEn
       const image = row ? (transientImages.get(row) ?? row.images)?.[imageIndex] : undefined;
       return image ? resolveImage(image) : Promise.resolve(null);
     },
-    lockableConversations: () => [],
     importApi: {
       models: () => ({
         models: models().filter(agent => agent.model).map(agent => ({ id: agent.id, label: agentLabel(agent), model: agent.model as string })),

@@ -68,7 +68,7 @@ async function send(transport: IdeTransport, request: IdeHttpRequest): Promise<I
 export async function ideCall(transport: IdeTransport, session: { origin: string; token: string }, route: string, data: unknown = {}): Promise<any> {
   const response = await send(transport, { url: session.origin + route, method: "POST", token: session.token, body: JSON.stringify(data), timeoutMs: 15000 });
   const result: any = response.body ? parseJson(response.body) : {};
-  if (response.status < 200 || response.status >= 300) throw new IdeLinkError(result?.error || "Connexion à l’ordinateur impossible.", response.status);
+  if (response.status < 200 || response.status >= 300) throw new IdeLinkError(result?.error || `Connexion à l’ordinateur impossible (réponse ${response.status}).`, response.status);
   return result;
 }
 
