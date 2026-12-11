@@ -144,3 +144,18 @@
 #france-ide.ide-control .ide-composer-bar > .ide-send { flex:0 0 46px; }
 #france-ide.ide-control .ide-entry-user { margin-left:auto; margin-right:0; max-width:85%; width:fit-content; align-self:flex-end; }
 @media (max-width:390px) { #france-ide.ide-control .ide-entry-user { margin-left:auto; max-width:90%; } }
+
+/* Chat : etape en cours, reglages en listes (logos), bouton de deconnexion. */
+#france-ide.ide-control .ide-current-step { margin:6px 0; padding:8px 12px; border:1px solid var(--border); border-radius:12px; background:var(--surface); color:var(--muted); font-size:12px; line-height:1.5; flex-shrink:0; overflow-wrap:anywhere; }
+#france-ide.ide-control .ide-field { margin:10px 0; }
+#france-ide.ide-control .ide-field-label { display:block; margin-bottom:6px; font-size:12px; color:var(--muted); }
+#france-ide.ide-control .ide-model-list { display:grid; gap:4px; max-height:30vh; overflow:auto; }
+#france-ide.ide-control .ide-model-group { margin:8px 0 2px; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+#france-ide.ide-control .ide-model-option { display:flex; align-items:center; gap:10px; width:100%; min-height:44px; padding:8px 10px; border:1px solid transparent; border-radius:10px; background:transparent; color:var(--text); text-align:left; }
+#france-ide.ide-control .ide-model-option[aria-selected=true] { background:var(--bg); border-color:var(--border); }
+#france-ide.ide-control .ide-model-option .model-option-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#france-ide.ide-control .ide-reasoning-list { display:flex; flex-wrap:wrap; gap:6px; }
+#france-ide.ide-control .ide-reasoning-option { min-height:38px; padding:6px 12px; border:1px solid var(--border); border-radius:10px; background:transparent; color:var(--text); font-size:12px; }
+#france-ide.ide-control .ide-reasoning-option[aria-checked=true] { background:var(--text); color:var(--bg); }
+#france-ide.ide-control :is(.ide-model-option,.ide-reasoning-option):disabled { opacity:.55; }
+#france-ide.ide-control .ide-disconnect { color:#ff6b6b; border:1px solid #ff6b6b66; border-radius:10px; font-size:12px; padding:8px 12px; }

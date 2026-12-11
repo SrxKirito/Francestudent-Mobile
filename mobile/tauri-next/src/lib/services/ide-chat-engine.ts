@@ -5,7 +5,7 @@ import { EMPTY_CHAT_STATE } from "./chat-engine.ts";
 import type { ChatEngine, ChatHost } from "./chat-engine.ts";
 import { emptyLive } from "./chat-live.ts";
 import type { LiveState } from "./chat-live.ts";
-import { checkAttachments, entryText } from "./france-ide.ts";
+import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, checkAttachments, entryText, shrinkImage, stripTaskLines } from "./france-ide.ts";
 import type { IdeCatalog, IdeEntry } from "./france-ide.ts";
 import type { EngineAgent } from "./legacy-engine.ts";
 import type { ChatMessage, ChatState, ComposerAttachment } from "../types/chat.ts";
@@ -52,7 +52,7 @@ export function ideMessages(entries: readonly IdeEntry[]): ChatMessage[] {
   const messages: ChatMessage[] = [];
   for (const entry of entries) {
     if (entry.type !== "user" && entry.type !== "assistant") continue;
-    const content = entryText(entry);
+    const content = entry.type === "assistant" ? stripTaskLines(entryText(entry)) : entryText(entry);
     if (entry.type === "assistant" && content === "") continue;
     messages.push({ index: messages.length, role: entry.type, content });
   }
@@ -120,7 +120,7 @@ export function createIdeChatEngine(port: IdeChatPort, onChange?: () => void): I
 
     send(text) {
       const prompt = text.trim();
-      if (!host || !prompt || sending || snapshot.busy) return false;
+      if (!host || !prompt || sending) return false;
       const sent = attachments.map(item => item.file);
       attachments = [];
       sending = true;
@@ -142,11 +142,18 @@ export function createIdeChatEngine(port: IdeChatPort, onChange?: () => void): I
     },
 
     addFiles(files) {
-      const next = [...attachments.map(item => item.file), ...Array.from(files)];
-      try { checkAttachments(next); }
-      catch (error) { fail(error); return; }
-      attachments = [...attachments, ...Array.from(files).map(file => ({ id: "ide-file-" + ++counter, file }))];
-      changed();
+      const incoming = Array.from(files);
+      if (attachments.length + incoming.length > MAX_ATTACHMENTS) { fail(new Error(`Maximum ${MAX_ATTACHMENTS} pièces jointes : retire-en avant d’en ajouter.`)); return; }
+      const budget = Math.floor(MAX_ATTACHMENT_BYTES / Math.max(1, attachments.length + incoming.length));
+      const commit = (ready: File[]): void => {
+ try { checkAttachments([...attachments.map(item => item.file), ...ready]); }
+        catch (error) { fail(error); return; }
+        attachments = [...attachments, ...ready.map(file => ({ id: "ide-file-" + ++counter, file }))];
+        changed();
+      };
+      // Les grosses photos de la galerie sont réduites pour que jusqu'à 10 images tiennent dans la limite de l'ordinateur.
+      if (!incoming.some(file => file.type.startsWith("image/") && file.size > budget)) { commit(incoming); return; }
+      void Promise.all(incoming.map(file => shrinkImage(file, budget))).then(commit).catch(fail);
     },
     removeAttachment(id) {
       attachments = attachments.filter(item => item.id !== id);

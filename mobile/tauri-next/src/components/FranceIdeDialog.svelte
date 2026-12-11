@@ -9,7 +9,7 @@
   import { createIdeChatEngine, ideAgents } from "../lib/services/ide-chat-engine.ts";
   import { renderMarkdown } from "../lib/services/markdown.ts";
   import {
-    FRANCE_IDE_PRESETS, REASONING_LABELS, activityTitle, checkAttachments, entryText, ideMemory, messageAuthor, modelButtonLabel, modelGroups, planMark,
+    FRANCE_IDE_PRESETS, REASONING_LABELS, activityTitle, checkAttachments, currentTask, entryText, ideMemory, messageAuthor, modelButtonLabel, modelGroups, planMark,
     readAttachments, splitEntries
   } from "../lib/services/france-ide.ts";
   import type { FranceIdeClient, IdeCatalog, IdeEntry, IdeSession } from "../lib/services/france-ide.ts";
@@ -17,6 +17,8 @@
   import { parseCommands } from "../lib/services/ide-commands.ts";
   import type { IdeCommand } from "../lib/services/ide-commands.ts";
   import { errorMessage } from "../lib/utils/errors.ts";
+  import { PROVIDER_LOGOS } from "../lib/data/provider-logos.ts";
+  import { agentLabel, providerMark } from "../lib/utils/agents.ts";
 
   let { client, scanner, onclose }: { client: FranceIdeClient; scanner: IdeScanner; onclose: () => void } = $props();
 
@@ -25,8 +27,6 @@
   interface Task { id: string; status: string; prompt: string }
   interface Queue { enabled?: boolean; canSteer?: boolean; busy?: boolean; tasks?: Task[] }
   interface Plan { steps?: { step: string; status: string }[] }
-  interface HistoryProject { id: string; name: string }
-  interface HistoryItem { id: string; projectId: string; title: string }
 
   let dialog: HTMLDialogElement;
 
@@ -71,14 +71,15 @@
   let catalog = $state.raw<IdeCatalog | null>(null);
   let modelBusy = $state(false);
 
-  type Browser = { loading: boolean; error: string; projects: HistoryProject[]; items: HistoryItem[]; reading: { id: string; title: string; project: string; entries: { type: string; text: string }[]; confirm: boolean } | null };
-  let browser = $state.raw<Browser | null>(null);
 
   const tabs = ["chat", "activity", "settings"] as const;
   const TAB_LABELS = { chat: "Conversation", activity: "Activité", settings: "Réglages" } as const;
   const activeCount = $derived(queue.tasks?.filter(task => ["pending", "running", "steering"].includes(task.status)).length ?? 0);
   const canInterrupt = $derived(Boolean(queue.busy || queue.canSteer || queue.tasks?.some(task => task.status === "running")));
   const toolsLabel = $derived(`Outils · ${selected.length}`);
+  // Messages envoyés depuis le téléphone pendant que l'agent travaille : ils attendent leur tour dans la file de l'ordinateur.
+  const queuedTasks = $derived((queue.tasks ?? []).filter(task => task.status === "pending"));
+  const currentStep = $derived(plan?.steps?.find(step => step.status === "in_progress")?.step ?? currentTask(messages));
   const workActive = $derived(serverWork ? Boolean(serverWork.work.active) || canInterrupt : canInterrupt || (clock !== null && clock.endedAt === null));
   const workList = $derived(workItems(turn, workActive));
   const work = $derived(describeWork({ clock, now: clockNow, active: workActive, turn, items: workList, server: serverWork }));
@@ -157,7 +158,7 @@
     revision = ""; groupsKey = "";
     messages = []; activity = []; plan = null; pending = []; queue = {}; commands = []; groups = []; turn = []; clock = null; serverWork = null;
     project = "Ton agent sur l’ordinateur";
-    catalog = null; catalogAsked = false; browser = null;
+    catalog = null; catalogAsked = false; settingsMenu = null;
   }
   function expire() { client.expire(); session = null; reset(); savedName = client.links.current?.name ?? null; }
 
@@ -306,38 +307,47 @@
     catch (error) { status = errorMessage(error); chat.toast(status, true); await loadCatalog().catch(() => {}); }
     finally { modelBusy = false; }
   }
-  async function changeModel(event: Event) { await pickModel(Number((event.target as HTMLSelectElement).value)); }
-  async function changeReasoning(event: Event) {
-    const level = (event.target as HTMLSelectElement).value;
+  // Sélecteurs des réglages : même présentation que l'onglet Paramètres (bouton avec logo + liste qui se déplie).
+  type SettingsMenu = "model" | "reasoning" | "mode";
+  const MODES = [{ value: "agent", label: "Agent" }, { value: "plan", label: "Plan · lecture seule" }] as const;
+  const REASONING_ORDER = Object.keys(REASONING_LABELS);
+  let settingsMenu = $state<SettingsMenu | null>(null);
+  const withProvider = (model: NonNullable<IdeCatalog["models"]>[number]) => ({ id: model.id, name: model.name, provider: model.provider ?? "" });
+  const currentModel = $derived.by(() => {
+    const found = (catalog?.models ?? []).find(model => String(model.id) === String(catalog?.modelId));
+    return found ? withProvider(found) : null;
+  });
+  const modelProviders = $derived.by(() => {
+    const groups = new Map<string, ReturnType<typeof withProvider>[]>();
+    for (const model of catalog?.models ?? []) {
+      const key = String(model.provider || "Autres");
+      groups.set(key, [...(groups.get(key) ?? []), withProvider(model)]);
+    }
+    return [...groups];
+  });
+  const reasoningLevel = $derived(catalog?.reasoning?.level ?? "");
+  const modeLabel = $derived(MODES.find(option => option.value === mode)?.label ?? "Agent");
+  const reasoningStrength = (level: string) => Math.max(0, REASONING_ORDER.indexOf(level));
+  const focusSetting = (id: SettingsMenu) => document.getElementById("ide-" + id + "-button")?.focus();
+
+  async function toggleSettingsMenu(id: SettingsMenu) {
+    if (settingsMenu === id) { settingsMenu = null; return; }
+    settingsMenu = id;
+    await tick();
+    const list = document.getElementById("ide-" + id + "-menu");
+    (list?.querySelector<HTMLElement>('[aria-selected="true"]') ?? list?.querySelector<HTMLElement>(".model-option"))?.focus();
+  }
+  function onDocumentClick(event: MouseEvent) {
+    if (settingsMenu && !(event.target as Element | null)?.closest(".default-model-field")) settingsMenu = null;
+  }
+  async function changeModel(id: number | string) { settingsMenu = null; focusSetting("model"); await pickModel(id); }
+  function changeMode(value: string) { mode = value; settingsMenu = null; focusSetting("mode"); }
+  async function changeReasoning(level: string) {
+    settingsMenu = null; focusSetting("reasoning");
     modelBusy = true;
     try { await ide({ action: "reasoning", modelId: catalog?.modelId, level }); await loadCatalog(); status = "Réflexion enregistrée sur le compte."; }
     catch (error) { status = errorMessage(error); await loadCatalog().catch(() => {}); }
     finally { modelBusy = false; }
-  }
-
-  // ── Projets et discussions (lecture seule, reprise possible sur le projet ouvert) ─────────────────────────────────
-  async function openBrowser() {
-    browser = { loading: true, error: "", projects: [], items: [], reading: null };
-    try {
-      const data = await ide({ action: "history" });
-      browser = { loading: false, error: "", projects: data.projects || [], items: data.discussions || [], reading: null };
-    } catch (error) { browser = { loading: false, error: errorMessage(error), projects: [], items: [], reading: null }; }
-  }
-  async function readDiscussion(item: HistoryItem) {
-    if (!browser) return;
-    try {
-      const result = await ide({ action: "read", id: item.id });
-      browser = { ...browser, reading: { id: item.id, title: result.title || "Discussion", project: result.project || "", entries: result.entries || [], confirm: false } };
-    } catch (error) { status = errorMessage(error); }
-  }
-  async function resumeDiscussion() {
-    if (!browser?.reading) return;
-    try {
-      const resumed = await ide({ action: "resume", id: browser.reading.id });
-      browser = null; revision = "";
-      await refresh();
-      status = resumed.message || "Discussion reprise sur le PC et le téléphone.";
-    } catch (error) { status = errorMessage(error); }
   }
 
   // ── Saisie ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -367,7 +377,7 @@
     try {
       previousClock = clock;
       const attachments = await readAttachments(sent);
-      clock = startClock(performance.now());
+      if (!workActive) clock = startClock(performance.now());
       const ok = await action("/api/tasks", { prompt: text, mode, attachments, ...(groups.length ? { toolGroups: [...selected] } : {}) });
       if (!ok) { chat.toast(status, true); clock = previousClock; }
       return ok;
@@ -383,8 +393,35 @@
   }
   function openTab(name: typeof tabs[number]) { tab = name; void toggleMenu(false); }
   // Échap ferme d'abord le menu, puis la fenêtre.
-  function cancel(event: Event) { if (menuOpen) { event.preventDefault(); void toggleMenu(false); } }
+  function cancel(event: Event) {
+    if (settingsMenu) { event.preventDefault(); settingsMenu = null; return; }
+    if (menuOpen) { event.preventDefault(); void toggleMenu(false); }
+  }
 </script>
+
+<svelte:document onclick={onDocumentClick} />
+
+{#snippet caret()}
+  <span class="model-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+{/snippet}
+
+{#snippet check()}
+  <span class="model-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></span>
+{/snippet}
+
+{#snippet reasoningIcon(level: number)}
+  <span class="reasoning-icon" aria-hidden="true">
+    <svg viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      {#if level === 0}
+        <path d="M5 10h10" />
+      {:else}
+        {#each [4, 6, 8, 11, 14] as height, index (height)}
+   <path d={"M" + (4 + index * 3) + " 17v-" + height} opacity={index < level ? 1 : 0.28} />
+        {/each}
+      {/if}
+    </svg>
+  </span>
+{/snippet}
 
 <dialog bind:this={dialog} class="france-ide" class:scanning aria-labelledby="ide-title" oncancel={cancel} onclose={() => onclose()}>
   {#if scanning}
@@ -411,7 +448,6 @@
         {#each tabs as name (name)}
    <button type="button" class="drawer-item" aria-current={tab === name ? "page" : undefined} onclick={() => openTab(name)}>{TAB_LABELS[name]}{#if name === "settings" && activeCount}<span class="count">{activeCount}</span>{/if}</button>
         {/each}
-        <button type="button" class="drawer-item" onclick={() => { void toggleMenu(false); void openBrowser(); }}>Projets et discussions</button>
         <button type="button" class="drawer-item drawer-close" onclick={() => dialog.close()}>Fermer France IDE</button>
       </nav>
     </div>
@@ -451,40 +487,11 @@
   {:else}
     <section class="control">
 
-      {#if browser}
- <section class="panel" aria-label="Projets et discussions de code">
-   <header><strong>Projets et discussions de code</strong><button type="button" class="ide-btn" onclick={() => { browser = null; }}>Retour</button></header>
-   {#if browser.loading}<p class="note">Chargement…</p>
-          {:else if browser.error}<p class="note">{browser.error}</p>
-   {:else if browser.reading}
-     <button type="button" class="ide-btn" onclick={openBrowser}>← Projets</button>
-     <h3>{browser.reading.title}</h3>
-     <p class="note">{browser.reading.project}</p>
-     {#if browser.reading.confirm}
-       <p class="note">Reprendre cette discussion sur le PC et le téléphone ? Elle doit appartenir au projet actuellement ouvert sur le PC.</p>
-       <button type="button" class="ide-btn primary" onclick={resumeDiscussion}>Confirmer la reprise</button>
-     {:else}
-       <button type="button" class="ide-btn" onclick={() => { if (browser?.reading) browser = { ...browser, reading: { ...browser.reading, confirm: true } }; }}>Reprendre cette discussion</button>
-     {/if}
-            {#each browser.reading.entries as entry}<p class="history-entry">{entry.type === "user" ? "Vous" : "Assistant"} : {entry.text}</p>{/each}
-   {:else}
-     <p class="note">Consulte les discussions locales récentes (50 au maximum). Seules celles du projet ouvert sur le PC peuvent être reprises.</p>
-            {#each browser.projects as item (item.id)}
-       {@const rows = browser.items.filter(row => row.projectId === item.id)}
-       <details>
-  <summary>{item.name} · {rows.length}</summary>
-         {#if !rows.length}<p class="note">Aucune discussion enregistrée.</p>{/if}
-         {#each rows as row (row.id)}<button type="button" class="ide-btn" onclick={() => readDiscussion(row)}>{row.title}</button>{/each}
-</details>
-     {:else}<p>Aucune discussion de code enregistrée.</p>{/each}
-          {/if}
-        </section>
-      {/if}
 
       <div id="ide-chat-panel" role="region" aria-label="Conversation" class="chat-tab" hidden={tab !== "chat"}>
-          {#if plan?.steps?.length}
-     <details class="plan"><summary>Plan de travail</summary><ol>{#each plan.steps as step}<li>{planMark(step.status)} {step.step}</li>{/each}</ol></details>
-          {/if}
+   {#if currentStep && workActive}
+     <p class="current-step" role="status">{planMark("in_progress")} {currentStep}</p>
+   {/if}
         <div class="pending">
           {#each pending as item (item.id)}
             <form class="question" onsubmit={event => event.preventDefault()}>
@@ -508,6 +515,13 @@
         </div>
   
  {#if workList.length || workActive}<IdeWorkFeed items={workList} headline={work.headline} meta={work.meta} active={workActive} />{/if}
+        {#if queuedTasks.length}
+          <ul class="queued" aria-label="Messages en file d’attente">
+     {#each queuedTasks as task (task.id)}
+       <li><span title={task.prompt}>En file d’attente · {task.prompt}</span><button type="button" aria-label="Retirer de la file d’attente" onclick={() => action("/api/queue", { action: "remove", id: task.id })}>×</button></li>
+     {/each}
+          </ul>
+        {/if}
         <div class="ide-chat"><ChatPane {chat} {commands} /></div>
       </div>
 
@@ -520,30 +534,62 @@
       </div>
 
       <div id="ide-settings-panel" role="region" aria-label="Réglages" class="scroll settings" hidden={tab !== "settings"}>
-        <button type="button" class="ide-btn" onclick={openBrowser}>Projets et discussions</button>
-   <section class="panel" aria-label="Modèle et réflexion">
-     <header><strong>Modèle et réflexion</strong></header>
-            {#if catalog}
-       <label>Modèle
-         <select disabled={modelBusy || catalog.busy} value={String(catalog.modelId)} onchange={changeModel}>
-           {#each modelGroups(catalog) as group (group.provider)}
-      <optgroup label={group.provider}>{#each group.models as model (model.id)}<option value={model.id}>{model.name}</option>{/each}</optgroup>
+ <section class="settings-block" aria-labelledby="ide-model-title">
+          <h3 class="settings-section-title" id="ide-model-title">Modèle et réflexion</h3>
+          {#if catalog}
+     <p class="note">Modèle utilisé par l’agent sur l’ordinateur.</p>
+            <div class="settings-field default-model-field">
+       <button id="ide-model-button" class="model-button default-model-button" type="button" aria-haspopup="listbox" aria-controls="ide-model-menu" aria-expanded={settingsMenu === "model" ? "true" : "false"} aria-labelledby="ide-model-title ide-model-label" disabled={modelBusy || catalog.busy} onclick={() => void toggleSettingsMenu("model")}>
+         <span class="model-logo" aria-hidden="true">{@html providerMark(currentModel, PROVIDER_LOGOS)}</span>
+         <span class="model-name"><span id="ide-model-label" class="model-title">{currentModel ? agentLabel(currentModel) : "Modèle"}</span></span>
+         {@render caret()}
+       </button>
+       <div id="ide-model-menu" class="popover model-menu default-model-menu" class:hidden={settingsMenu !== "model"} role="listbox" aria-labelledby="ide-model-title">
+  {#each modelProviders as [provider, list] (provider)}
+    <div class="menu-label">{provider}</div>
+    {#each list as model (model.id)}
+      {@const picked = String(model.id) === String(catalog.modelId)}
+      <button type="button" class="model-option" role="option" data-id={String(model.id)} aria-selected={picked ? "true" : "false"} onclick={() => void changeModel(model.id)}>
+ <span class="model-logo" aria-hidden="true">{@html providerMark(model, PROVIDER_LOGOS)}</span>
+        <span class="model-option-text"><span class="model-option-name">{agentLabel(model)}</span></span>
+        {#if picked}{@render check()}{/if}
+      </button>
     {/each}
-         </select>
-       </label>
-              {#if catalog.reasoning?.levels?.length}
-         <label>Réflexion
-           <select disabled={modelBusy || catalog.busy} value={catalog.reasoning.level ?? ""} onchange={changeReasoning}>
-      {#each catalog.reasoning.levels as level}<option value={level}>{REASONING_LABELS[level] ?? level}</option>{/each}
-    </select>
-         </label>
-              {/if}
-       <p class="note">La réflexion est enregistrée sur le compte France Student.</p>
-            {:else}<p class="note">Chargement…</p>{/if}
-          </section>
- <label class="mode">Mode de la demande
-          <select bind:value={mode}><option value="agent">Agent</option><option value="plan">Plan · lecture seule</option></select>
- </label>
+  {/each}
+       </div>
+     </div>
+     {#if catalog.reasoning?.levels?.length}
+       <div class="setting-row">
+  <div><span id="ide-reasoning-title"><strong>Niveau de réflexion</strong></span><p class="note">Enregistré sur le compte France Student.</p></div>
+  <div class="settings-field default-model-field">
+    <button id="ide-reasoning-button" class="model-button default-model-button" type="button" aria-haspopup="listbox" aria-controls="ide-reasoning-menu" aria-expanded={settingsMenu === "reasoning" ? "true" : "false"} aria-labelledby="ide-reasoning-title ide-reasoning-label" disabled={modelBusy || catalog.busy} onclick={() => void toggleSettingsMenu("reasoning")}>
+      {@render reasoningIcon(reasoningStrength(reasoningLevel))}<span class="model-name"><span id="ide-reasoning-label" class="model-title">{REASONING_LABELS[reasoningLevel] ?? (reasoningLevel || "Réflexion")}</span></span>{@render caret()}
+    </button>
+    <div id="ide-reasoning-menu" class="popover model-menu default-model-menu" class:hidden={settingsMenu !== "reasoning"} role="listbox" aria-labelledby="ide-reasoning-title">
+      {#each catalog.reasoning.levels as level (level)}
+        <button type="button" class="model-option" role="option" data-reasoning={level} aria-selected={level === reasoningLevel ? "true" : "false"} onclick={() => void changeReasoning(level)}>{@render reasoningIcon(reasoningStrength(level))}<span>{REASONING_LABELS[level] ?? level}</span>{#if level === reasoningLevel}{@render check()}{/if}</button>
+      {/each}
+    </div>
+         </div>
+       </div>
+     {/if}
+          {:else}<p class="note">Chargement…</p>{/if}
+        </section>
+        <section class="settings-block" aria-labelledby="ide-mode-title">
+   <div class="setting-row">
+     <div><span id="ide-mode-title"><strong>Mode de la demande</strong></span><p class="note">Plan : l’agent lit et propose, sans rien modifier.</p></div>
+            <div class="settings-field default-model-field">
+       <button id="ide-mode-button" class="model-button default-model-button" type="button" aria-haspopup="listbox" aria-controls="ide-mode-menu" aria-expanded={settingsMenu === "mode" ? "true" : "false"} aria-labelledby="ide-mode-title ide-mode-label" onclick={() => void toggleSettingsMenu("mode")}>
+         <span class="model-name"><span id="ide-mode-label" class="model-title">{modeLabel}</span></span>{@render caret()}
+</button>
+       <div id="ide-mode-menu" class="popover model-menu default-model-menu" class:hidden={settingsMenu !== "mode"} role="listbox" aria-labelledby="ide-mode-title">
+  {#each MODES as option (option.value)}
+    <button type="button" class="model-option" role="option" data-value={option.value} aria-selected={option.value === mode ? "true" : "false"} onclick={() => changeMode(option.value)}><span>{option.label}</span>{#if option.value === mode}{@render check()}{/if}</button>
+  {/each}
+       </div>
+     </div>
+   </div>
+        </section>
         {#if groups.length}
    <details class="tools" open id="ide-tools-options">
             <summary>Outils <span class="count">{selected.length} groupes</span></summary>
@@ -576,7 +622,10 @@
    </div>
         </details>
   
-        <button type="button" class="disconnect" onclick={disconnect}>Déconnecter cet ordinateur</button>
+ <section class="danger-zone" aria-label="Connexion à l’ordinateur">
+   <p class="note">Retire l’accès de ce téléphone sur l’ordinateur. Pour revenir, il faudra scanner un nouveau QR code.</p>
+   <button type="button" class="disconnect" onclick={disconnect}>Déconnecter cet ordinateur</button>
+ </section>
       </div>
     </section>
   {/if}
@@ -605,7 +654,7 @@
   .heading { min-width: 0; flex: 1; }
   .heading small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 3px; }
   small, .note { color: var(--muted, #9a9aa0); font-size: 12px; line-height: 1.6; }
-  button, input, select, textarea { box-sizing: border-box; color: var(--text, #eee); font: inherit; }
+  button, input, textarea { box-sizing: border-box; color: var(--text, #eee); font: inherit; }
   :global(dialog.france-ide :focus-visible) { outline: 2px solid var(--muted, #9a9aa0); outline-offset: 3px; }
   .ide-btn { min-height: 44px; border: 1px solid var(--border, #343436); border-radius: 10px; background: var(--surface, #18181a); padding: 9px 12px; cursor: pointer; font-size: 13px; }
   .ide-btn:disabled, .icon-btn:disabled { opacity: .35; cursor: default; }
@@ -625,24 +674,24 @@
   .remembered p { margin: 0; font-size: 13px; color: var(--muted, #9a9aa0); }
   .manual { max-width: 400px; margin: 0 auto; border-top: 1px solid var(--border, #343436); padding-top: 16px; color: var(--muted, #9a9aa0); }
   label { display: block; font-size: 12px; margin: 8px 0; }
-  .manual input, .panel select { display: block; width: 100%; font-size: 16px; margin: 6px 0 14px; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 10px; background: var(--surface, #18181a); }
+  .manual input { display: block; width: 100%; font-size: 16px; margin: 6px 0 14px; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 10px; background: var(--surface, #18181a); }
 
   .control { display: flex; flex-direction: column; min-height: 0; flex: 1; padding: 0; }
-  .panel { max-height: 45vh; overflow: auto; margin: 10px 20px 0; padding: 12px; border: 1px solid var(--border, #343436); border-radius: 12px; background: var(--surface, #18181a); }
-  .panel > header { padding: 0 0 8px; border: 0; justify-content: space-between; }
-  .panel details { margin: 8px 0; }
-  .panel details .ide-btn { display: block; width: 100%; margin: 6px 0; text-align: left; }
-  .history-entry { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
   .count { font-size: 11px; color: var(--muted, #9a9aa0); margin-left: 5px; }
-  .disconnect { background: transparent; border: 0; color: var(--muted, #9a9aa0); font-size: 12px; padding: 12px 8px; }
+  .danger-zone { margin-top: 8px; padding-top: 16px; border-top: 1px solid var(--border, #343436); display: grid; gap: 10px; }
+  .danger-zone .note { margin: 0; }
+  .disconnect { display: block; width: 100%; min-height: 50px; padding: 12px 16px; border: 1px solid #e5484d; border-radius: 12px; background: color-mix(in srgb, #e5484d 16%, transparent); color: #ff6369; font-size: 15px; font-weight: 650; cursor: pointer; }
+  .disconnect:active { background: color-mix(in srgb, #e5484d 28%, transparent); }
   .scroll { flex: 1; min-height: 60px; overflow: auto; overscroll-behavior: contain; padding: 8px 20px 16px; scrollbar-width: thin; }
   .entries { max-width: 720px; margin: 0 auto; }
   .chat-tab { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .chat-tab[hidden], .scroll[hidden] { display: none; }
-  .chat-tab > .plan, .chat-tab > .pending { margin-left: 20px; margin-right: 20px; }
+  .chat-tab > .pending { margin-left: 20px; margin-right: 20px; }
   .ide-chat { position: relative; flex: 1; min-height: 0; }
   /* La marge basse de l'écran est gérée par la ligne d'état : pas de double espace sous la saisie. */
   .ide-chat :global(.composer) { padding-bottom: 4px; }
+  /* Le sélecteur de modèles se place juste sous « Ordinateur connecté » : la marge de l'encoche est déjà comptée par l'en-tête de la fenêtre. */
+  .ide-chat :global(.chat-pane > .topbar) { padding-top: 6px !important; padding-bottom: 2px; }
 
   /* Menu latéral des vues (Conversation, Activité, Réglages). */
   .drawer-layer { position: absolute; inset: 0; z-index: 40; pointer-events: none; }
@@ -661,9 +710,16 @@
   .drawer-item[aria-current="page"] { background: var(--surface, #18181a); }
   .drawer-close { margin-top: auto; color: var(--muted, #9a9aa0); }
   @media (prefers-reduced-motion: reduce) { .drawer, .drawer-scrim { transition: none; } }
-  .settings { display: grid; gap: 12px; align-content: start; }
-  .settings .panel { max-height: none; margin: 0; }
-  .mode select { display: block; width: 100%; margin-top: 6px; }
+  .settings { display: grid; gap: 8px; align-content: start; }
+  .settings h3.settings-section-title { margin: 8px 0 2px; font-size: 16px; font-weight: 650; letter-spacing: -.2px; line-height: 1.3; }
+  .settings-block .note { margin: 4px 0 8px; }
+  .settings-field { position: relative; }
+  .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 16px 0 8px; }
+  .setting-row .note { margin: 4px 0 0; }
+  .setting-row .settings-field { width: min(48%, 260px); min-width: 0; flex: none; }
+  @media (max-width: 480px) { .setting-row { align-items: stretch; flex-direction: column; gap: 8px; } .setting-row .settings-field { width: 100%; max-width: none; } }
+  .reasoning-icon { display: inline-grid; flex: none; place-items: center; color: var(--brand, currentColor); }
+  :global(#ide-reasoning-menu [aria-selected="true"]::after) { content: none; }
   .entry { padding: 20px 0; font-size: 14px; line-height: 1.7; }
   .entry-user { margin: 16px 0 8px auto; padding: 12px 16px; max-width: 85%; width: fit-content; background: var(--surface, #18181a); border: 1px solid var(--border, #343436); border-radius: 18px 18px 4px 18px; }
   pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
@@ -673,8 +729,11 @@
   .message-content :global(img) { max-width: 100%; }
   details.entry { padding: 12px; border: 1px solid var(--border, #343436); border-radius: 10px; margin: 8px 0; background: var(--surface, #18181a); }
   .empty { margin: 12vh auto; text-align: center; color: var(--muted, #9a9aa0); font-size: 14px; }
-  .plan { padding: 12px; margin: 8px 0; border: 1px solid var(--border, #343436); border-radius: 12px; font-size: 12px; }
-  .plan li { padding: 5px 0; list-style: none; }
+  .current-step { flex-shrink: 0; margin: 8px 20px 0; padding: 8px 12px; border: 1px solid var(--border, #343436); border-radius: 12px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+  .queued { flex-shrink: 0; list-style: none; margin: 6px 20px 0; padding: 0; display: grid; gap: 6px; max-height: 22vh; overflow: auto; }
+  .queued li { display: flex; align-items: center; gap: 8px; padding: 2px 4px 2px 12px; border: 1px dashed var(--border, #343436); border-radius: 12px; font-size: 13px; color: var(--muted, #9a9aa0); }
+  .queued span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .queued button { flex: 0 0 40px; min-height: 40px; border: 0; background: transparent; font-size: 20px; cursor: pointer; }
   .pending { max-height: 32vh; overflow: auto; flex-shrink: 0; }
   .question { border: 1px solid var(--muted, #9a9aa0); border-radius: 14px; padding: 14px; margin: 8px 0; background: var(--surface, #18181a); font-size: 13px; }
   .choice { display: flex; align-items: center; gap: 8px; }

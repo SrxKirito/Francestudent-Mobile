@@ -8,7 +8,7 @@ const PROVIDER_NAMES: ReadonlyArray<readonly [RegExp, string]> = [
   [/openai|gpt|chatgpt/, "OpenAI"],
   [/anthropic|claude|\b(?:sonnet|opus|haiku)\b/, "Anthropic"],
   [/google|gemini|gemma|vertex/, "Google"],
-  [/mistral|mixtral|codestral/, "Mistral"],
+  [/mistral|mixtral|codestral|devstral|magistral|ministral|pixtral|voxtral|mathstral/, "Mistral"],
   [/llama|meta/, "Meta"],
   [/xai|grok/, "xAI"],
   [/deepseek/, "DeepSeek"],

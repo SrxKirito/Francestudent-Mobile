@@ -33,7 +33,7 @@ export interface IdeAddress { origin: string; ticket: string | null }
 export const IDE_RELAY = "https://ntfy.sh";
 const DISCOVERY_AAD = "frst-ide-link-discovery-v1";
 const KEY_43 = /^[A-Za-z0-9_-]{43}$/;
-export const MAX_ATTACHMENTS = 4;
+export const MAX_ATTACHMENTS = 10;
 export const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
 export const FRANCE_IDE_PRESETS: Record<string, string[]> = { code: ["files", "terminal", "skills"], explore: ["web", "skills"] };
 
@@ -290,6 +290,37 @@ export function activityTitle(entry: IdeEntry): string { return entry.name || AC
 export function messageAuthor(entry: IdeEntry): string { return entry.type === "user" ? "Vous" : entry.streaming ? "Agent · en cours" : "Agent"; }
 export function planMark(status: string): string { return status === "completed" ? "✓" : status === "in_progress" ? "◉" : "○"; }
 
+// Liste de tâches écrite par l'agent (« - [ ] étape », « [~] étape en cours », « [x] étape faite ») : le chat du téléphone ne montre que l'étape en cours.
+const TASK_LINE = /^[ \t]*(?:[-*][ \t]+)?\[[ xX~]\](?:[ \t].*)?$/;
+const TASK_PARTIAL = /^[ \t]*(?:[-*][ \t]*)?\[[ xX~]?\]?[ \t]*$/;
+const TASK_ITEM = /^[ \t]*(?:[-*][ \t]+)?\[([ xX~])\][ \t]+(\S.*)$/;
+
+/** Retire d'un message de l'agent les lignes de liste de tâches ; le reste du texte est conservé tel quel. */
+export function stripTaskLines(text: string): string {
+  const lines = text.split("\n");
+  const kept = lines.filter(line => { const plain = line.replace(/\r$/, ""); return !TASK_LINE.test(plain) && !TASK_PARTIAL.test(plain); });
+  if (kept.length === lines.length) return text;
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Étape en cours (dernière ligne « [~] » pas encore cochée) dans les réponses qui suivent la dernière demande ; null s'il n'y en a pas. */
+export function currentTask(entries: readonly IdeEntry[]): string | null {
+  let start = 0;
+  entries.forEach((entry, index) => { if (entry.type === "user") start = index + 1; });
+  let current: string | null = null;
+  for (const entry of entries.slice(start)) {
+    if (entry.type !== "assistant") continue;
+    for (const line of entryText(entry).split("\n")) {
+      const match = TASK_ITEM.exec(line.replace(/\r$/, ""));
+      if (!match) continue;
+      const label = match[2].trim();
+      if (match[1] === "~") current = label;
+      else if (match[1] !== " " && label === current) current = null;
+    }
+  }
+  return current;
+}
+
 export const REASONING_LABELS: Record<string, string> = { none: "Désactivée", minimal: "Minimale", low: "Faible", medium: "Moyenne", high: "Élevée", xhigh: "Très élevée" };
 
 export interface IdeCatalog { models?: { id: number | string; name: string; provider?: string }[]; modelId: number | string; reasoning?: { levels?: string[]; level?: string }; busy?: boolean }
@@ -322,7 +353,36 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 export function checkAttachments(files: { size: number }[]): void {
-  if (files.length > MAX_ATTACHMENTS || files.reduce((sum, file) => sum + file.size, 0) > MAX_ATTACHMENT_BYTES) throw new IdeLinkError("Maximum 4 pièces jointes et 2 Mio au total.");
+  if (files.length > MAX_ATTACHMENTS || files.reduce((sum, file) => sum + file.size, 0) > MAX_ATTACHMENT_BYTES) throw new IdeLinkError(`Maximum ${MAX_ATTACHMENTS} pièces jointes et 2 Mio au total.`);
+}
+
+/** Réduit une photo en JPEG pour qu'elle tienne dans sa part de la limite ; renvoie le fichier d'origine si le navigateur ne sait pas le faire. */
+export async function shrinkImage(file: File, budget: number): Promise<File> {
+  if (!/^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type) || file.size <= budget) return file;
+  if (typeof createImageBitmap !== "function" || typeof document === "undefined") return file;
+  let bitmap: ImageBitmap;
+  try { bitmap = await createImageBitmap(file); } catch { return file; }
+  try {
+    const steps: [number, number][] = [[1600, 0.8], [1280, 0.7], [1024, 0.6], [800, 0.5]];
+    let best: Blob | null = null;
+    for (const [side, quality] of steps) {
+      const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale)), height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = width; canvas.height = height;
+      const context = canvas.getContext("2d");
+      if (!context) return file;
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(bitmap, 0, 0, width, height);
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (!blob) return file;
+      best = blob;
+      if (blob.size <= budget) break;
+    }
+    if (!best || best.size >= file.size) return file;
+    return new File([best], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+  } finally { bitmap.close?.(); }
 }
 
 export async function readAttachments(files: File[]): Promise<IdeAttachment[]> {

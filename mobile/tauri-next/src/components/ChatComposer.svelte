@@ -101,6 +101,8 @@
   // Les fichiers sont téléversés dès la sélection : l'envoi attend la fin (ou le retrait d'un fichier en échec).
   const uploading = $derived(uploadsPending(attachments));
   const ready = $derived(canSend(text, attachments.length, chat.state.backgroundReply === true) && !uploading);
+  // France IDE : pendant que l'agent travaille, un message écrit part dans la file d'attente de l'ordinateur ; sans texte, le bouton arrête l'agent.
+  const queueing = $derived(chat.variant === "ide" && busy && ready);
   const activeTools = $derived.by(() => {
     const active: string[] = [];
     if (composer.webSearch && composer.webSearchMode !== "disabled") active.push("Recherche web");
@@ -148,7 +150,7 @@
     event?.preventDefault();
     const engine = chat.engine;
     if (!engine) return;
-    if (busy) {
+    if (busy && !queueing) {
       engine.stop();
       return;
     }
@@ -228,7 +230,7 @@
     }
     if (event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
-    if (!busy) submit();
+    if (!busy || queueing) submit();
   }
 
   function closeMenus() {
@@ -253,6 +255,18 @@
     const files = Array.from(input.files ?? []);
     input.value = "";
     if (files.length > 0) chat.engine?.addFiles(files);
+  }
+
+  // Coller une ou plusieurs images (presse-papiers) dans la barre de saisie les ajoute comme pièces jointes.
+  function onPaste(event: ClipboardEvent) {
+    const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
+    if (images.length === 0) return;
+    event.preventDefault();
+    const stamp = new Date().getTime();
+    chat.engine?.addFiles(images.map((file, index) => {
+      const extension = (file.type.split("/")[1] ?? "png").replace("jpeg", "jpg").replace(/\W.*/, "") || "png";
+      return new File([file], `image-collee-${stamp}-${index + 1}.${extension}`, { type: file.type });
+    }));
   }
 
   function toggleWeb() {
@@ -385,7 +399,7 @@
     </div>
     <div class="composer-actions">
       <button type="button" id="attach" class="tool-button icon-button" class:has-active-tools={activeTools.length > 0} aria-label={attachLabel} title={attachLabel} aria-controls="attach-menu" aria-haspopup="menu" aria-expanded={attachOpen ? "true" : "false"} onclick={toggleAttach}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-      <textarea id="prompt" rows="1" placeholder="Envoie un message" aria-label="Message" bind:this={prompt} bind:value={text} aria-controls={skillMenu ? "skill-menu" : commandMenu ? "command-menu" : undefined} aria-activedescendant={skillMenu && choices.length ? "skill-choice-" + Math.min(activeSkill, choices.length - 1) : commandMenu && commandList.length ? "command-choice-" + Math.min(activeSkill, commandList.length - 1) : undefined} oninput={promptInput} onkeydown={onKeydown} oncompositionstart={() => (composing = true)} oncompositionend={() => (composing = false)}></textarea>
+      <textarea id="prompt" rows="1" placeholder="Envoie un message" aria-label="Message" bind:this={prompt} bind:value={text} aria-controls={skillMenu ? "skill-menu" : commandMenu ? "command-menu" : undefined} aria-activedescendant={skillMenu && choices.length ? "skill-choice-" + Math.min(activeSkill, choices.length - 1) : commandMenu && commandList.length ? "command-choice-" + Math.min(activeSkill, commandList.length - 1) : undefined} oninput={promptInput} onkeydown={onKeydown} oncompositionstart={() => (composing = true)} oncompositionend={() => (composing = false)} onpaste={onPaste}></textarea>
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
       <div id="attach-menu" class="popover attach-menu" class:hidden={!attachOpen} role="menu" tabindex="-1" aria-label="Outils et pièces jointes" onclick={event => event.stopPropagation()}>
         <button type="button" class="attach-option" role="menuitem" data-target="camera-input" onclick={() => pick(cameraInput)}><span class="attach-option-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span><span>Caméra</span></button>
@@ -414,10 +428,10 @@
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
         </button>
       {/if}
-      {#if busy}
+      {#if busy && !queueing}
         <button type="submit" id="send" class="send stop" aria-label="Arrêter la génération" title="Arrêter la génération"><svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
       {:else}
-        <button type="submit" id="send" class="send" aria-label="Envoyer" title="Envoyer (Entrée)" disabled={!ready}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg></button>
+ <button type="submit" id="send" class="send" aria-label={queueing ? "Mettre en file d’attente" : "Envoyer"} title={queueing ? "Mettre en file d’attente (Entrée)" : "Envoyer (Entrée)"} disabled={!ready}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg></button>
       {/if}
     </div>
   </div>

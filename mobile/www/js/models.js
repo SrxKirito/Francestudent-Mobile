@@ -7,7 +7,7 @@ const PROVIDER_NAMES = [
   [/openai|gpt|chatgpt/, "OpenAI"],
   [/anthropic|claude/, "Anthropic"],
   [/google|gemini|gemma|vertex/, "Google"],
-  [/mistral|mixtral|codestral/, "Mistral"],
+  [/mistral|mixtral|codestral|devstral|magistral|ministral|pixtral|voxtral|mathstral/, "Mistral"],
   [/llama|meta/, "Meta"],
   [/xai|grok/, "xAI"],
   [/deepseek/, "DeepSeek"],

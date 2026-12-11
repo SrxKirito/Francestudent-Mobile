@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import {
   FranceIdeClient, IdeLinkError, MAX_ATTACHMENTS, createRememberedLinks, ideCall, ideMemory, modelButtonLabel, modelGroups, parseIdeAddress,
-  readAttachments, splitEntries, validRememberedLink
+  currentTask, readAttachments, splitEntries, stripTaskLines, validRememberedLink
 } from "./src/lib/services/france-ide.ts";
 import { createIdeScanner } from "./src/lib/services/france-ide-scanner.ts";
 import { IDE_CHAT_ID, createIdeChatEngine, ideAgents, ideMessages } from "./src/lib/services/ide-chat-engine.ts";
@@ -226,7 +226,7 @@ await test("affichage : messages, activité, flux en direct, modèles et pièces
   assert.equal(modelButtonLabel(null), "Modèle et réflexion ▾");
   const [attachment] = await readAttachments([new File(["abc"], "note.txt", { type: "text/plain" })]);
   assert.deepEqual(attachment, { name: "note.txt", kind: "file", data: "data:text/plain;base64,YWJj" });
-  await assert.rejects(() => readAttachments(Array.from({ length: MAX_ATTACHMENTS + 1 }, () => new File(["a"], "a.txt"))), /Maximum 4/);
+  await assert.rejects(() => readAttachments(Array.from({ length: MAX_ATTACHMENTS + 1 }, () => new File(["a"], "a.txt"))), /Maximum 10/);
   await assert.rejects(() => readAttachments([new File([new Uint8Array(2 * 1024 * 1024 + 1)], "gros.bin")]), /2 Mio/);
 });
 
@@ -361,7 +361,8 @@ await test("France IDE réutilise le chat de base : messages, modèles, envoi, a
   assert.deepEqual(engine.state().composer.attachments.map(item => item.name), ["c.txt"], "les fichiers aussi");
 
   engine.update({ title: "Projet", entries, busy: true, agentId: 2 });
-  assert.equal(engine.send("occupé"), false, "pas d'envoi pendant que l'agent travaille");
+  assert.equal(engine.send("occupé"), true, "pendant que l'agent travaille, un message part dans la file d'attente de l'ordinateur");
+  assert.deepEqual(calls.at(-1), ["submit", "occupé", ["c.txt"]], "avec la pièce jointe encore en attente");
   engine.stop();
   assert.equal(engine.state().stopping, true);
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -369,6 +370,19 @@ await test("France IDE réutilise le chat de base : messages, modèles, envoi, a
   engine.setAgent(1);
   assert.deepEqual(calls.at(-1), ["model", 1]);
   engine.detach();
+});
+
+await test("France IDE : le chat n'affiche que l'étape en cours, pas la liste de tâches de l'agent", () => {
+  const text = "- [x] Explorer le projet\n[~] Coller une image\n- [ ] Réglages\n\nVoici le résultat.";
+  assert.equal(stripTaskLines(text), "Voici le résultat.");
+  assert.equal(stripTaskLines("Bonjour\n\nÀ bientôt"), "Bonjour\n\nÀ bientôt", "un texte sans liste n'est pas modifié");
+  assert.equal(stripTaskLines("Texte\n- ["), "Texte", "une ligne de liste en cours d'écriture n'apparaît pas");
+  assert.deepEqual(ideMessages([{ type: "assistant", text: "- [ ] A\n- [~] B" }, { type: "assistant", text: "Fini." }]).map(item => item.content), ["Fini."]);
+  const reply = (body) => ({ type: "assistant", text: body });
+  assert.equal(currentTask([{ type: "user", text: "go" }, reply("- [ ] A\n- [ ] B\n[~] A")]), "A");
+  assert.equal(currentTask([{ type: "user", text: "go" }, reply("[~] A"), reply("[x] A\n[~] B")]), "B");
+  assert.equal(currentTask([{ type: "user", text: "go" }, reply("[~] A"), reply("[x] A")]), null, "tout est fait");
+  assert.equal(currentTask([reply("[~] ancienne"), { type: "user", text: "autre" }, reply("Réponse")]), null, "une demande plus ancienne ne compte plus");
 });
 
 const readSource = path => readFileSync(new URL(path, import.meta.url), "utf8");

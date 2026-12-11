@@ -9,6 +9,62 @@ function ideLinkDevice() { return window.Capacitor?.getPlatform?.() === "ios" ? 
 // Un brouillon reste en mémoire lors de la fermeture du panneau, jamais sur disque.
 let franceIDEDraft = "", franceIDESelectedGroups = null;
 const FRANCE_IDE_PRESETS = { code: ["files", "terminal", "skills"], explore: ["web", "skills"] };
+const FRANCE_IDE_MAX_FILES = 10, FRANCE_IDE_MAX_BYTES = 2 * 1024 * 1024;
+// Liste de tâches écrite par l’agent (« - [ ] étape », « [~] en cours », « [x] faite ») : le chat ne montre que l’étape en cours.
+const FRANCE_IDE_TASK_LINE = /^[ \t]*(?:[-*][ \t]+)?\[[ xX~]\](?:[ \t].*)?$/;
+const FRANCE_IDE_TASK_PARTIAL = /^[ \t]*(?:[-*][ \t]*)?\[[ xX~]?\]?[ \t]*$/;
+const FRANCE_IDE_TASK_ITEM = /^[ \t]*(?:[-*][ \t]+)?\[([ xX~])\][ \t]+(\S.*)$/;
+function franceIDEEntryText(entry) { return entry.text || (entry.lines || []).join("\n") || entry.arg || ""; }
+function stripIdeTaskLines(text) {
+  const lines = String(text).split("\n");
+  const kept = lines.filter(line => { const plain = line.replace(/\r$/, ""); return !FRANCE_IDE_TASK_LINE.test(plain) && !FRANCE_IDE_TASK_PARTIAL.test(plain); });
+  if (kept.length === lines.length) return String(text);
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+// Dernière étape « [~] » pas encore cochée dans les réponses qui suivent la dernière demande.
+function currentIdeTask(entries) {
+  let start = 0;
+  entries.forEach((entry, index) => { if (entry.type === "user") start = index + 1; });
+  let current = null;
+  for (const entry of entries.slice(start)) {
+    if (entry.type !== "assistant") continue;
+    for (const line of franceIDEEntryText(entry).split("\n")) {
+      const match = FRANCE_IDE_TASK_ITEM.exec(line.replace(/\r$/, ""));
+      if (!match) continue;
+      const label = match[2].trim();
+      if (match[1] === "~") current = label;
+      else if (match[1] !== " " && label === current) current = null;
+    }
+  }
+  return current;
+}
+// Conversation visible : la demande de l’utilisateur et les réponses de l’agent sans leur liste de tâches.
+function franceIDEChatEntries(entries) {
+  return entries.filter(entry => entry.type === "user" || entry.type === "assistant").map(entry => entry.type === "user" ? entry : { ...entry, text: stripIdeTaskLines(franceIDEEntryText(entry)), lines: undefined, arg: undefined }).filter(entry => entry.type === "user" || entry.text.trim());
+}
+// Réduit une photo en JPEG pour qu’elle tienne dans sa part de la limite ; renvoie le fichier d’origine si impossible.
+async function shrinkIdeImage(file, budget) {
+  if (!/^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type) || file.size <= budget) return file;
+  if (typeof createImageBitmap !== "function" || typeof document === "undefined") return file;
+  let bitmap;
+  try { bitmap = await createImageBitmap(file); } catch (error) { return file; }
+  try {
+    let best = null;
+    for (const [side, quality] of [[1600, 0.8], [1280, 0.7], [1024, 0.6], [800, 0.5]]) {
+      const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale)), height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas"); canvas.width = width; canvas.height = height;
+      const context = canvas.getContext("2d"); if (!context) return file;
+      context.fillStyle = "#fff"; context.fillRect(0, 0, width, height); context.drawImage(bitmap, 0, 0, width, height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", quality));
+      if (!blob) return file;
+      best = blob;
+      if (blob.size <= budget) break;
+    }
+    if (!best || best.size >= file.size) return file;
+    return new File([best], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+  } finally { if (bitmap.close) bitmap.close(); }
+}
 function franceIDEIcon(name) {
   const paths = { close: '<path d="m6 6 12 12M6 18 18 6"/>', add: '<path d="M12 5v14M5 12h14"/>', send: '<path d="M12 19V5m-6 6 6-6 6 6"/>', computer: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>', stop: '<rect x="7" y="7" width="10" height="10" rx="1"/>' };
   return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.computer}</svg>`;
@@ -53,7 +109,7 @@ function openFranceIDE() {
   dialog.setAttribute("aria-labelledby", "ide-control-title");
   dialog.innerHTML = `<header><span class="ide-computer-icon">${franceIDEIcon("computer")}</span><div class="ide-heading"><h2 id="ide-control-title">France IDE</h2><small data-project>Ton espace de travail, à distance</small></div><button type="button" data-close class="ide-icon-button" aria-label="Fermer">${franceIDEIcon("close")}</button></header>
     <section data-connect><div data-remembered hidden class="ide-remembered-card"><strong>Ordinateur mémorisé</strong><p>Ouvre le même projet dans l’IDE. La reconnexion se fait automatiquement.</p><button type="button" data-reconnect>Retrouver mon ordinateur</button><button type="button" data-forget-local>Oublier cet ordinateur</button></div><div class="ide-connect-hero"><span class="ide-connect-symbol">${franceIDEIcon("computer")}</span><span class="ide-eyebrow">ORDINATEUR + IPHONE</span><h3>Continue là où tu en étais.</h3><p>Retrouve ton agent et ton projet. Envoie une idée, suis les étapes et garde la main sur chaque action.</p><button type="button" data-scan>Scanner le QR code</button><small>Sur l’ordinateur : ouvre ton projet → IDE Link → Activer.</small></div><details class="ide-manual"><summary>Utiliser un lien ou un PIN</summary><form data-pair><label>Lien d’association ou adresse<input type="url" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…trycloudflare.com"></label><label>PIN, pour une adresse sans QR<input data-pin inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="6 chiffres"></label><button type="submit">Connecter l’ordinateur</button></form></details></section>
-    <section data-control hidden><div class="ide-remote-controls"><button type="button" data-browse>Projets et discussions</button><button type="button" data-model-settings>Modèle et réflexion</button></div><section data-ide-browser hidden><header><strong>Projets et discussions de code</strong><button type="button" data-browser-close>Retour</button></header><p class="ide-tools-note">Lecture seule : les 50 discussions locales les plus récentes au maximum. La conversation active sur l’ordinateur ne change pas.</p><div data-ide-browser-list></div></section><section data-ide-models hidden><header><strong>Modèle et réflexion</strong><button type="button" data-model-close>Fermer</button></header><label>Modèle<select data-ide-model></select></label><label data-ide-reasoning-label>Réflexion<select data-ide-reasoning></select></label><p class="ide-tools-note">La réflexion est enregistrée sur le compte France Student.</p></section><div class="ide-navigation"><div role="tablist" aria-label="Vue de la tâche"><button type="button" role="tab" id="ide-tab-chat" aria-selected="true" aria-controls="ide-chat-panel" tabindex="0" data-tab="chat">Conversation</button><button type="button" role="tab" id="ide-tab-activity" aria-selected="false" aria-controls="ide-activity-panel" tabindex="-1" data-tab="activity">Activité <span data-activity-count>0</span></button></div><button type="button" data-disconnect class="ide-disconnect">Déconnecter</button></div><div data-scroll><details data-plan hidden><summary>Plan de travail</summary><ol></ol></details><div id="ide-chat-panel" role="tabpanel" aria-labelledby="ide-tab-chat" data-messages></div><div id="ide-activity-panel" role="tabpanel" aria-labelledby="ide-tab-activity" data-activity hidden></div></div><div data-pending></div><details data-queue><summary>File d’attente <span data-queue-count>0</span></summary><div></div></details><details data-tools hidden><summary>Outils <span data-tool-count></span></summary><div class="ide-presets" role="group" aria-label="Préréglages des outils"><button type="button" data-preset="code">Coder</button><button type="button" data-preset="explore">Explorer</button><button type="button" data-preset="all">Complet</button></div><div data-tool-options></div><p class="ide-tools-note">Lecture, recherche dans le projet, plan et questions restent disponibles. Le choix s’applique à la prochaine demande et conserve les autorisations de l’IDE.</p></details><form data-compose><div data-attachments></div><textarea aria-label="Consigne pour l’agent" placeholder="Que veux-tu construire ?" rows="2" maxlength="30000" required></textarea><div class="ide-composer-bar"><button type="button" data-attach class="ide-icon-button" aria-label="Joindre des fichiers">${franceIDEIcon("add")}</button><input type="file" multiple data-files hidden><select aria-label="Mode de la demande"><option value="agent">Agent</option><option value="plan">Plan · lecture seule</option></select><button type="button" data-open-tools aria-controls="ide-tools-options" aria-expanded="false">Outils</button><span class="ide-composer-spacer"></span><button type="button" data-interrupt class="ide-icon-button" aria-label="Arrêter la tâche" title="Arrêter la tâche">${franceIDEIcon("stop")}</button><button type="submit" class="ide-send ide-icon-button" aria-label="Envoyer à l’ordinateur" title="Envoyer à l’ordinateur">${franceIDEIcon("send")}</button></div></form></section><p data-status role="status" aria-live="polite"></p>`;
+    <section data-control hidden><div class="ide-remote-controls"><button type="button" data-model-settings>Modèle et réflexion</button></div><section data-ide-models hidden><header><strong>Modèle et réflexion</strong><button type="button" data-model-close>Fermer</button></header><div class="ide-field"><span class="ide-field-label" id="ide-model-label">Modèle</span><div data-ide-model role="listbox" aria-labelledby="ide-model-label" class="ide-model-list"></div></div><div class="ide-field" data-ide-reasoning-label><span class="ide-field-label" id="ide-reasoning-label">Réflexion</span><div data-ide-reasoning role="radiogroup" aria-labelledby="ide-reasoning-label" class="ide-reasoning-list"></div></div><p class="ide-tools-note">La réflexion est enregistrée sur le compte France Student.</p></section><div class="ide-navigation"><div role="tablist" aria-label="Vue de la tâche"><button type="button" role="tab" id="ide-tab-chat" aria-selected="true" aria-controls="ide-chat-panel" tabindex="0" data-tab="chat">Conversation</button><button type="button" role="tab" id="ide-tab-activity" aria-selected="false" aria-controls="ide-activity-panel" tabindex="-1" data-tab="activity">Activité <span data-activity-count>0</span></button></div><button type="button" data-disconnect class="ide-disconnect">Déconnecter</button></div><div data-scroll><div id="ide-chat-panel" role="tabpanel" aria-labelledby="ide-tab-chat" data-messages></div><div id="ide-activity-panel" role="tabpanel" aria-labelledby="ide-tab-activity" data-activity hidden></div></div><p data-current-step class="ide-current-step" role="status" hidden></p><div data-pending></div><details data-queue><summary>File d’attente <span data-queue-count>0</span></summary><div></div></details><details data-tools hidden><summary>Outils <span data-tool-count></span></summary><div class="ide-presets" role="group" aria-label="Préréglages des outils"><button type="button" data-preset="code">Coder</button><button type="button" data-preset="explore">Explorer</button><button type="button" data-preset="all">Complet</button></div><div data-tool-options></div><p class="ide-tools-note">Lecture, recherche dans le projet, plan et questions restent disponibles. Le choix s’applique à la prochaine demande et conserve les autorisations de l’IDE.</p></details><form data-compose><div data-attachments></div><textarea aria-label="Consigne pour l’agent" placeholder="Que veux-tu construire ?" rows="2" maxlength="30000" required></textarea><div class="ide-composer-bar"><button type="button" data-attach class="ide-icon-button" aria-label="Joindre des fichiers">${franceIDEIcon("add")}</button><input type="file" multiple data-files hidden><select aria-label="Mode de la demande"><option value="agent">Agent</option><option value="plan">Plan · lecture seule</option></select><button type="button" data-open-tools aria-controls="ide-tools-options" aria-expanded="false">Outils</button><span class="ide-composer-spacer"></span><button type="button" data-interrupt class="ide-icon-button" aria-label="Arrêter la tâche" title="Arrêter la tâche">${franceIDEIcon("stop")}</button><button type="submit" class="ide-send ide-icon-button" aria-label="Envoyer à l’ordinateur" title="Envoyer à l’ordinateur">${franceIDEIcon("send")}</button></div></form></section><p data-status role="status" aria-live="polite"></p>`;
   const composerBar = dialog.querySelector(".ide-composer-bar");
   composerBar.insertBefore(dialog.querySelector("[data-model-settings]"), composerBar.querySelector(".ide-composer-spacer"));
   document.body.append(dialog); dialog.showModal();
@@ -63,21 +119,20 @@ function setupFranceIDE(dialog) {
   const find = selector => dialog.querySelector(selector), status = find("[data-status]");
   const connect = find("[data-connect]"), control = find("[data-control]");
   const pair = find("[data-pair]"), address = pair.querySelector('input[type="url"]');
-  let closed = false, timer = null, polling = false, viewVersion = 0, revision = "", pendingSignature = "", queueSignature = "", planSignature = "", catalogSignature = "", idlePolls = 0, pollFailures = 0;
+  let closed = false, timer = null, polling = false, viewVersion = 0, revision = "", pendingSignature = "", queueSignature = "", catalogSignature = "", idlePolls = 0, pollFailures = 0, agentBusy = false, waitingBefore = 0;
   let selectedGroups = [...(franceIDESelectedGroups || FRANCE_IDE_PRESETS.code)], availableGroups = [], selectedFiles = [];
   const composerText = find("[data-compose] textarea"); composerText.value = franceIDEDraft;
   composerText.addEventListener("input", () => { franceIDEDraft = composerText.value; });
-  find("[data-ide-browser] .ide-tools-note").textContent = "Consulte les projets et discussions disponibles sur cet ordinateur. Les anciennes discussions sont en lecture seule ; la conversation active reste ouverte sur le PC.";
   let reconnecting = false, reconnectAfter = 0, reconnectFailures = 0;
   const savedComputer = () => typeof franceIDERemembered === "undefined" ? null : franceIDERemembered;
   const display = text => { if (!closed) status.textContent = text; };
   function showSession() { connect.hidden = Boolean(franceIDESession); control.hidden = !franceIDESession; find("[data-remembered]").hidden = !savedComputer(); }
   function expire() {
     franceIDESession = null; viewVersion++; showSession();
-    for (const selector of ["[data-messages]", "[data-activity]", "[data-pending]", "[data-queue] > div", "[data-plan] ol"]) { find(selector).replaceChildren(); delete find(selector)._ideEntries; }
+    for (const selector of ["[data-messages]", "[data-activity]", "[data-pending]", "[data-queue] > div"]) { find(selector).replaceChildren(); delete find(selector)._ideEntries; }
     find("[data-project]").textContent = "Ton agent sur l’ordinateur";
-    revision = pendingSignature = queueSignature = planSignature = "";
-    find("[data-plan]").hidden = true;
+    revision = pendingSignature = queueSignature = "";
+    find("[data-current-step]").hidden = true; agentBusy = false; waitingBefore = 0;
   }
   async function action(route, payload) {
     if (closed) return false;
@@ -92,20 +147,21 @@ function setupFranceIDE(dialog) {
     find("[data-project]").textContent = data.session?.project || "Ordinateur connecté";
     const messages = find("[data-messages]"), scroll = find("[data-scroll]"), activity = find("[data-activity]");
     const entries = [...(data.history || []), ...(data.live ? [{ type: "assistant", text: data.live, streaming: true }] : [])];
+    const working = Boolean(data.queue?.busy || data.live || (data.queue?.tasks || []).some(task => ["running", "steering"].includes(task.status)));
     const follow = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 70, previous = scroll.scrollTop;
-    renderEntries(messages, entries.filter(entry => ["user", "assistant"].includes(entry.type)), false);
+    renderEntries(messages, franceIDEChatEntries(entries), false);
     const activityEntries = entries.filter(entry => !["user", "assistant"].includes(entry.type));
     renderEntries(activity, activityEntries, true);
     find("[data-activity-count]").textContent = activityEntries.length;
-    if (!messages.children.length) messages.append(node("p", "Ton agent est prêt. Décris la prochaine étape.", "ide-empty"));
+    if (!messages.children.length && !working) messages.append(node("p", "Ton agent est prêt. Décris la prochaine étape.", "ide-empty"));
     scroll.scrollTop = follow ? scroll.scrollHeight : previous;
     renderTools(data.toolGroups);
-    const planKey = JSON.stringify(data.plan);
-    if (planKey !== planSignature) {
-      const plan = find("[data-plan]"); plan.hidden = !data.plan?.steps?.length; plan.querySelector("ol").replaceChildren();
-      for (const step of data.plan?.steps || []) plan.querySelector("ol").append(node("li", `${step.status === "completed" ? "✓" : step.status === "in_progress" ? "◉" : "○"} ${step.step}`));
-      planSignature = planKey;
-    }
+    const step = (data.plan?.steps || []).find(item => item.status === "in_progress")?.step || currentIdeTask(entries);
+    const stepLine = find("[data-current-step]"); stepLine.hidden = !(working && step); stepLine.textContent = step ? "◉ " + step : "";
+    agentBusy = working;
+    const sendLabel = working ? "Mettre en file d’attente" : "Envoyer à l’ordinateur", send = find(".ide-send");
+    send.setAttribute("aria-label", sendLabel); send.title = sendLabel;
+    composerText.placeholder = working ? "Ajoute une demande à la file d’attente…" : "Que veux-tu construire ?";
     const pendingKey = JSON.stringify(data.pending);
     if (pendingKey !== pendingSignature) {
       const prompts = find("[data-pending]"); prompts.replaceChildren();
@@ -148,6 +204,9 @@ function setupFranceIDE(dialog) {
       }
       queueSignature = queueKey;
       find("[data-queue-count]").textContent = (data.queue.tasks || []).filter(task => ["pending", "running", "steering"].includes(task.status)).length;
+      const waiting = (data.queue.tasks || []).filter(task => task.status === "pending").length;
+      if (waiting > waitingBefore) find("[data-queue]").open = true;
+      waitingBefore = waiting;
     }
     find("[data-interrupt]").disabled = !data.queue.busy && !data.queue.canSteer && !(data.queue.tasks || []).some(task => task.status === "running") && !data.live;
   }
@@ -256,55 +315,53 @@ function setupFranceIDE(dialog) {
     return result.data;
   }
   let ideCatalog = null;
+  const reasoningLabels = {none:"Désactivée",minimal:"Minimale",low:"Faible",medium:"Moyenne",high:"Élevée",xhigh:"Très élevée"};
+  async function chooseModel(id) {
+    try { await ideData({action:"model",id:Number(id)}); await loadIdeCatalog(); display("Modèle modifié sur l’ordinateur."); }
+    catch (error) { display(error.message); await loadIdeCatalog().catch(() => {}); }
+  }
+  async function chooseReasoning(level) {
+    try { await ideData({action:"reasoning",modelId:ideCatalog.modelId,level}); await loadIdeCatalog(); display("Réflexion enregistrée sur le compte."); }
+    catch (error) { display(error.message); await loadIdeCatalog().catch(() => {}); }
+  }
   async function loadIdeCatalog() {
     const data = await ideData({action:"catalog"}); ideCatalog = data;
-    const models = find("[data-ide-model]"); models.replaceChildren();
+    const list = find("[data-ide-model]"); list.replaceChildren();
     const providers = new Map();
-    for (const model of data.models || []) { const provider = String(model.provider || "Autres"); let group = providers.get(provider); if (!group) { group = document.createElement("optgroup"); group.label = provider; providers.set(provider, group); models.append(group); } const option = document.createElement("option"); option.value = String(model.id); option.textContent = model.name; group.append(option); }
-    models.value = String(data.modelId);
+    for (const model of data.models || []) {
+      const provider = typeof providerLabel === "function" ? providerLabel(model.provider, model.name) : String(model.provider || "");
+      if (!providers.has(provider)) providers.set(provider, []);
+      providers.get(provider).push(model);
+    }
+    for (const [provider, models] of providers) {
+      if (provider) list.append(node("p", provider, "ide-model-group"));
+      for (const model of models) {
+ const selected = String(model.id) === String(data.modelId);
+        const option = document.createElement("button"); option.type = "button"; option.className = "model-option ide-model-option";
+        option.setAttribute("role", "option"); option.setAttribute("aria-selected", String(selected)); option.disabled = !!data.busy;
+ const logo = node("span", "", "model-logo"); logo.setAttribute("aria-hidden", "true");
+ if (typeof providerMark === "function") logo.innerHTML = providerMark({ provider, name: model.name });
+        const name = node("span", model.name, "model-option-name");
+        option.append(logo, name);
+ if (selected) option.append(node("span", "✓", "model-check"));
+ option.onclick = () => { if (!selected) chooseModel(model.id); };
+        list.append(option);
+      }
+    }
     const levels = find("[data-ide-reasoning]"); levels.replaceChildren();
-    const labels = {none:"Désactivée",minimal:"Minimale",low:"Faible",medium:"Moyenne",high:"Élevée",xhigh:"Très élevée"};
-    for (const level of data.reasoning?.levels || []) { const option = document.createElement("option"); option.value = level; option.textContent = labels[level] || level; levels.append(option); }
-    levels.value = data.reasoning?.level || ""; find("[data-ide-reasoning-label]").hidden = !levels.options.length;
+    const level = data.reasoning?.level || "";
+    for (const value of data.reasoning?.levels || []) {
+      const option = node("button", reasoningLabels[value] || value, "ide-reasoning-option"); option.type = "button";
+      option.setAttribute("role", "radio"); option.setAttribute("aria-checked", String(value === level)); option.disabled = !!data.busy;
+      option.onclick = () => { if (value !== level) chooseReasoning(value); };
+      levels.append(option);
+    }
+    find("[data-ide-reasoning-label]").hidden = !levels.children.length;
     const current = (data.models || []).find(model => String(model.id) === String(data.modelId));
-    find("[data-model-settings]").textContent = `${current?.name || "Modèle"}${levels.value ? " · " + (labels[levels.value] || levels.value) : ""} ▾`;
-    models.disabled = levels.disabled = !!data.busy;
+    find("[data-model-settings]").textContent = (current?.name || "Modèle") + (level ? " · " + (reasoningLabels[level] || level) : "") + " ▾";
   }
   find("[data-model-settings]").onclick = async () => { find("[data-ide-models]").hidden = false; try { await loadIdeCatalog(); } catch (error) { display(error.message); } };
   find("[data-model-close]").onclick = () => { find("[data-ide-models]").hidden = true; };
-  find("[data-ide-model]").onchange = async event => { event.target.disabled = true; try { await ideData({action:"model",id:Number(event.target.value)}); await loadIdeCatalog(); display("Modèle modifié sur l’ordinateur."); } catch (error) { display(error.message); await loadIdeCatalog().catch(()=>{}); } finally { event.target.disabled = !!ideCatalog?.busy; } };
-  find("[data-ide-reasoning]").onchange = async event => { event.target.disabled = true; try { await ideData({action:"reasoning",modelId:ideCatalog.modelId,level:event.target.value}); await loadIdeCatalog(); display("Réflexion enregistrée sur le compte."); } catch (error) { display(error.message); await loadIdeCatalog().catch(()=>{}); } finally { event.target.disabled = !!ideCatalog?.busy; } };
-  async function showIdeHistory() {
-    const panel=find("[data-ide-browser]"), list=find("[data-ide-browser-list]"); panel.hidden=false; list.replaceChildren(node("p","Chargement…"));
-    panel.querySelector(".ide-tools-note").textContent = "Consulte les discussions locales récentes. Seules celles du projet ouvert sur le PC peuvent être reprises.";
-    try {
-      const data=await ideData({action:"history"}); list.replaceChildren();
-      const groups = new Map((data.projects || []).map(project => [project.id,{name:project.name,items:[]}]));
-      for (const item of data.discussions || []) { const group=groups.get(item.projectId); if (group) group.items.push(item); }
-      for (const {name,items} of groups.values()) { const group=document.createElement("details"), summary=node("summary",`${name} · ${items.length}`); group.append(summary);
-        if (!items.length) group.append(node("p", "Aucune discussion enregistrée.", "ide-tools-note"));
-        for (const item of items) button(group,item.title,async()=>{
-          const result = await ideData({action:"read",id:item.id});
-          list.replaceChildren();
-          button(list,"← Projets",showIdeHistory);
-          list.append(node("h3",result.title || "Discussion"),node("p",result.project,"ide-tools-note"));
-          button(list,"Reprendre cette discussion",async()=>{
-            if (!window.confirm("Reprendre cette discussion sur le PC et le téléphone ? Elle doit appartenir au projet actuellement ouvert sur le PC.")) return;
-            const resumed = await ideData({action:"resume",id:item.id});
-            panel.hidden = true;
-            revision = "";
-            await refresh();
-            display(resumed.message || "Discussion reprise sur le PC et le téléphone.");
-          });
-          for (const entry of result.entries || []) list.append(node("p",`${entry.type === "user" ? "Vous" : "Assistant"} : ${entry.text}`,"ide-history-entry"));
-        });
-        list.append(group);
-      }
-      if (!groups.size) list.append(node("p","Aucune discussion de code enregistrée."));
-    } catch(error) { list.replaceChildren(node("p",error.message)); }
-  }
-  find("[data-browse]").onclick = showIdeHistory;
-  find("[data-browser-close]").onclick = () => { find("[data-ide-browser]").hidden = true; };
   find("[data-interrupt]").onclick = () => action("/api/queue", { action: "interrupt" });
   find("[data-disconnect]").onclick = async () => { if (await action("/api/disconnect")) { try { if (typeof forgetRememberedLink === "function") await forgetRememberedLink(); } catch (error) { display(error.message); } franceIDEDraft = ""; franceIDESelectedGroups = null; composerText.value = ""; expire(); display("Appareil déconnecté. Son accès a été révoqué."); } };
   find("[data-reconnect]").onclick = async () => { reconnectAfter = 0; reconnectFailures = 0; await refresh(); if (timer === null && !closed && (franceIDESession || savedComputer())) timer = setTimeout(tick, 15000); };
@@ -313,12 +370,13 @@ function setupFranceIDE(dialog) {
     event.preventDefault(); const form = event.currentTarget, submit = form.querySelector('button[type="submit"]'); submit.disabled = true;
     try {
       const files = [...selectedFiles], submittedPrompt = form.querySelector("textarea").value;
-      if (files.length > 4 || files.reduce((sum, file) => sum + file.size, 0) > 2 * 1024 * 1024) throw new Error("Maximum 4 pièces jointes et 2 Mio au total.");
+      if (files.length > FRANCE_IDE_MAX_FILES || files.reduce((sum, file) => sum + file.size, 0) > FRANCE_IDE_MAX_BYTES) throw new Error("Maximum " + FRANCE_IDE_MAX_FILES + " pièces jointes et 2 Mio au total.");
       const attachments = await Promise.all(files.map(file => new Promise((resolve, reject) => {
         const reader = new FileReader(); reader.onerror = () => reject(new Error("Lecture du fichier impossible."));
         reader.onload = () => { const mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(file.type) ? file.type : "application/octet-stream"; resolve({ name: file.name, kind: mime.startsWith("image/") ? "image" : "file", data: `data:${mime};base64,${String(reader.result).split(",")[1]}` }); }; reader.readAsDataURL(file);
       })));
-      if (await action("/api/tasks", { prompt: submittedPrompt, mode: form.querySelector("select").value, attachments, ...(availableGroups.length ? { toolGroups: [...selectedGroups] } : {}) })) { if (form.querySelector("textarea").value === submittedPrompt) { form.querySelector("textarea").value = ""; franceIDEDraft = ""; } selectedFiles = selectedFiles.filter(file => !files.includes(file)); showFiles(); }
+      const queued = agentBusy;
+      if (await action("/api/tasks", { prompt: submittedPrompt, mode: form.querySelector("select").value, attachments, ...(availableGroups.length ? { toolGroups: [...selectedGroups] } : {}) })) { if (form.querySelector("textarea").value === submittedPrompt) { form.querySelector("textarea").value = ""; franceIDEDraft = ""; } selectedFiles = selectedFiles.filter(file => !files.includes(file)); showFiles(); if (queued) display("Demande ajoutée à la file d’attente."); }
     } catch (error) { display(error.message); } finally { submit.disabled = false; }
   };
   function showFiles() {
@@ -326,7 +384,27 @@ function setupFranceIDE(dialog) {
     for (const file of selectedFiles) { const chip = node("span", "", "ide-file-chip"); chip.append(node("span", file.name)); button(chip, "×", () => { selectedFiles = selectedFiles.filter(item => item !== file); showFiles(); }).setAttribute("aria-label", "Retirer " + file.name); container.append(chip); }
   }
   find("[data-attach]").onclick = () => find("[data-files]").click();
-  find("[data-files]").onchange = event => { const additions = [...event.target.files], next = [...selectedFiles, ...additions]; if (next.length > 4 || next.reduce((sum, file) => sum + file.size, 0) > 2 * 1024 * 1024) display("Maximum 4 pièces jointes et 2 Mio au total."); else { selectedFiles = next; showFiles(); } event.target.value = ""; };
+  async function addFiles(additions) {
+    const limit = "Maximum " + FRANCE_IDE_MAX_FILES + " pièces jointes et 2 Mio au total.";
+    if (selectedFiles.length + additions.length > FRANCE_IDE_MAX_FILES) { display(limit); return; }
+    let next = [...selectedFiles, ...additions];
+    const total = list => list.reduce((sum, file) => sum + file.size, 0), shrinkable = file => /^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type);
+    if (total(next) > FRANCE_IDE_MAX_BYTES) {
+      const images = next.filter(shrinkable), budget = images.length ? Math.floor((FRANCE_IDE_MAX_BYTES - total(next.filter(file => !shrinkable(file)))) / images.length) : 0;
+      if (budget > 0) { display("Réduction des images…"); next = await Promise.all(next.map(file => shrinkable(file) ? shrinkIdeImage(file, budget) : file)); }
+    }
+    if (closed) return;
+    if (total(next) > FRANCE_IDE_MAX_BYTES) { display(limit); return; }
+    selectedFiles = next; showFiles();
+  }
+  find("[data-files]").onchange = event => { const additions = [...event.target.files]; event.target.value = ""; addFiles(additions); };
+  composerText.addEventListener("paste", event => {
+    const images = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith("image/"));
+    if (!images.length) return;
+    event.preventDefault();
+    const stamp = new Date().getTime();
+    addFiles(images.map((file, index) => new File([file], "image-collee-" + stamp + "-" + (index + 1) + "." + (file.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, ""), { type: file.type })));
+  });
   find("[data-tools]").id = "ide-tools-options";
   find("[data-open-tools]").onclick = () => { const tools = find("[data-tools]"), expand = tools.hidden || !tools.open; tools.hidden = !expand; tools.open = expand; };
   find("[data-tools]").addEventListener("toggle", () => find("[data-open-tools]").setAttribute("aria-expanded", String(find("[data-tools]").open && !find("[data-tools]").hidden)));

@@ -9,6 +9,14 @@ const ticket = "A".repeat(43), origin = "https://example.trycloudflare.com";
 assert.equal(context.ideLinkAddress(origin + "/#ide-link=" + ticket).ticket, ticket);
 assert.equal(context.ideLinkAddress("https://ide.example.com/#ide-link=" + ticket).origin, "https://ide.example.com");
 for (const value of ["http://example.trycloudflare.com", "https://localhost/", "https://127.0.0.1/", "https://[::1]/", "https://ordinateur.local/", origin + ":8443/", origin + "/api/state", origin + "/?token=secret", origin + "/#ide-link=short", "https://example.trycloudflare.com.evil.example/", "https://secret@example.trycloudflare.com/"]) assert.throws(() => context.ideLinkAddress(value));
+// Chat : seule la demande et le travail en cours sont visibles, la liste de tâches de l’agent est masquée.
+const plan = "Je commence.\n- [x] Lire le projet\n- [~] Écrire les tests\n- [ ] Lancer la suite\n[~";
+assert.equal(context.stripIdeTaskLines(plan), "Je commence.");
+assert.equal(context.stripIdeTaskLines("Texte [x] au milieu\nSans liste"), "Texte [x] au milieu\nSans liste");
+const history = [{ type: "assistant", text: "- [~] Ancienne étape" }, { type: "user", text: "Nouvelle demande" }, { type: "assistant", text: plan }, { type: "result", text: "ignoré" }];
+assert.equal(context.currentIdeTask(history), "Écrire les tests");
+assert.equal(context.currentIdeTask([{ type: "assistant", text: "- [~] Fini\n- [x] Fini" }]), null);
+assert.deepEqual(context.franceIDEChatEntries([...history, { type: "assistant", text: "- [ ] Seulement des tâches", streaming: true }]).map(entry => entry.text), ["Nouvelle demande", "Je commence."]);
 (async () => {
   await context.franceIDECall({ origin, token: "" }, "/api/pair", { ticket });
   assert.equal(sent[0].url, origin + "/api/pair");
