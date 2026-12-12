@@ -121,6 +121,7 @@ function setupFranceIDE(dialog) {
   const pair = find("[data-pair]"), address = pair.querySelector('input[type="url"]');
   let closed = false, timer = null, polling = false, viewVersion = 0, revision = "", pendingSignature = "", queueSignature = "", catalogSignature = "", idlePolls = 0, pollFailures = 0, agentBusy = false, waitingBefore = 0;
   let selectedGroups = [...(franceIDESelectedGroups || FRANCE_IDE_PRESETS.code)], availableGroups = [], selectedFiles = [];
+  find("[data-compose]").before(find("[data-pending]"));   // les validations s'affichent en popup, juste au-dessus de la barre de saisie
   const composerText = find("[data-compose] textarea"); composerText.value = franceIDEDraft;
   composerText.addEventListener("input", () => { franceIDEDraft = composerText.value; });
   let reconnecting = false, reconnectAfter = 0, reconnectFailures = 0;
@@ -171,9 +172,9 @@ function setupFranceIDE(dialog) {
         if (item.question && item.prefix) form.append(node("pre", item.prefix));
         const answer = value => action("/api/prompt", { id: item.id, answer: value });
         if (item.kind === "info") {
-   form.append(node("p", "Réponds sur l’ordinateur, ou tape /telephone autoriser dans FS-CLI pour valider depuis ce téléphone.", "ide-tools-note"));
+   form.append(node("p", "Réponds sur l’ordinateur, ou tape /telephone autoriser dans FS-CLI pour valider depuis ce téléphone (/telephone autoriser tout pour les actions dangereuses).", "ide-tools-note"));
  } else if (["confirm", "command"].includes(item.kind)) {
-          button(form, "Autoriser", () => answer("o")); button(form, "Refuser", () => answer("n"));
+          button(form, "Valider", () => answer("o")); button(form, "Refuser", () => answer("n"));
         } else {
           for (const option of item.options || []) {
             const label = document.createElement("label"), input = document.createElement("input");

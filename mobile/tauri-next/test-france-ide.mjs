@@ -389,7 +389,7 @@ const readSource = path => readFileSync(new URL(path, import.meta.url), "utf8");
 await test("l'écran France IDE affiche ChatPane, sans formulaire de saisie propre, et laisse voir la caméra pendant le scan", () => {
   const dialog = readSource("./src/components/FranceIdeDialog.svelte");
   assert.match(dialog, /import ChatPane from "\.\/ChatPane\.svelte"/);
-  assert.match(dialog, /<ChatPane \{chat\} \{commands\} \/>/);
+  assert.match(dialog, /<ChatPane \{chat\} \{commands\} aboveComposer=\{pendingPopup\} \/>/);
   assert.match(dialog, /commands = parseCommands\(data\.commands\)/, "la liste des commandes vient de l'ordinateur, à chaque état");
   assert.match(dialog, /commands = \[\]/, "elle est vidée à la déconnexion");
   assert.match(dialog, /chat\.variant = "ide"/);
@@ -434,4 +434,16 @@ await test("France IDE : les commandes du CLI sont proposées quand on tape « /
   assert.match(composer, /id="command-menu"/);
   assert.match(composer, /aria-controls=\{skillMenu \? "skill-menu" : commandMenu \? "command-menu" : undefined\}/);
   assert.match(composer, /selectSkill\(item\.name\.slice\(1\)\)/, "choisir une commande la met dans la saisie, sans l'envoyer");
+});
+
+await test("France IDE : la demande de validation s'affiche en popup juste au-dessus de la barre de saisie (Valider / Refuser)", () => {
+  const dialog = readSource("./src/components/FranceIdeDialog.svelte");
+  const pane = readSource("./src/components/ChatPane.svelte");
+  assert.ok(pane.indexOf("{@render aboveComposer?.()}") !== -1 && pane.indexOf("{@render aboveComposer?.()}") < pane.indexOf("<ChatComposer {chat}"), "le contenu est rendu juste avant la saisie");
+  assert.match(dialog, /\{#snippet pendingPopup\(\)\}\{#if pending\.length\}/);
+  assert.match(dialog, /class="pending popup" role="alert"/);
+  assert.match(dialog, /void decide\(item, "o"\)\}>Valider<\/button>/);
+  assert.match(dialog, /void decide\(item, "n"\)\}>Refuser<\/button>/);
+  assert.match(dialog, /disabled=\{answering === item\.id\}/, "une seule réponse par demande");
+  assert.ok(!/<div class="pending">/.test(dialog), "plus de bloc de validation en haut du chat");
 });

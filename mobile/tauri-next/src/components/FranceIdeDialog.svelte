@@ -352,6 +352,13 @@
 
   // ── Saisie ─────────────────────────────────────────────────────────────────────────────────────────────────────────
   function answer(item: Pending, value: unknown) { return action("/api/prompt", { id: item.id, answer: value }); }
+  /** Valider / Refuser : les deux boutons sont bloqués pendant l'envoi, pour ne répondre qu'une fois. */
+  let answering = $state<string | null>(null);
+  async function decide(item: Pending, value: unknown) {
+    if (answering) return;
+    answering = item.id;
+    try { await answer(item, value); } finally { answering = null; }
+  }
   const EMPTY_ANSWER = { text: "", picked: [] as string[] };
   function answerOf(item: Pending) { return answers[item.id] ?? EMPTY_ANSWER; }
   function setAnswer(item: Pending, patch: Partial<typeof EMPTY_ANSWER>) { answers = { ...answers, [item.id]: { ...answerOf(item), ...patch } }; }
@@ -492,16 +499,17 @@
    {#if currentStep && workActive}
      <p class="current-step" role="status">{planMark("in_progress")} {currentStep}</p>
    {/if}
-        <div class="pending">
+        {#snippet pendingPopup()}{#if pending.length}
+ <div class="pending popup" role="alert" aria-live="assertive">
           {#each pending as item (item.id)}
             <form class="question" onsubmit={event => event.preventDefault()}>
        <p>{item.question || item.prefix || "Confirmation demandée"}</p>
               {#if item.question && item.prefix}<pre>{item.prefix}</pre>{/if}
               {#if item.kind === "confirm" || item.kind === "command"}
-         <button type="button" class="ide-btn" onclick={() => answer(item, "o")}>Autoriser</button>
-         <button type="button" class="ide-btn" onclick={() => answer(item, "n")}>Refuser</button>
+         <button type="button" class="ide-btn" disabled={answering === item.id} onclick={() => void decide(item, "o")}>Valider</button>
+         <button type="button" class="ide-btn" disabled={answering === item.id} onclick={() => void decide(item, "n")}>Refuser</button>
        {:else if item.kind === "info"}
-         <p class="note">Réponds sur l’ordinateur, ou tape /telephone autoriser dans FS-CLI pour valider depuis ce téléphone.</p>
+         <p class="note">Réponds sur l’ordinateur, ou tape /telephone autoriser dans FS-CLI pour valider depuis ce téléphone (/telephone autoriser tout pour les actions dangereuses).</p>
        {:else}
          {#each item.options ?? [] as option (option.id)}
            <label class="choice"><input type={item.multiple ? "checkbox" : "radio"} name={"choice-" + item.id} checked={answerOf(item).picked.includes(option.id)} onchange={() => togglePick(item, option.id, !item.multiple)}><span>{option.label}{option.description ? " — " + option.description : ""}</span></label>
@@ -514,6 +522,7 @@
    {/each}
         </div>
   
+ {/if}{/snippet}
  {#if workList.length || workActive}<IdeWorkFeed items={workList} headline={work.headline} meta={work.meta} active={workActive} />{/if}
         {#if queuedTasks.length}
           <ul class="queued" aria-label="Messages en file d’attente">
@@ -522,7 +531,7 @@
      {/each}
           </ul>
         {/if}
-        <div class="ide-chat"><ChatPane {chat} {commands} /></div>
+        <div class="ide-chat"><ChatPane {chat} {commands} aboveComposer={pendingPopup} /></div>
       </div>
 
       <div id="ide-activity-panel" role="region" aria-label="Activité" class="scroll" hidden={tab !== "activity"}>
@@ -686,7 +695,13 @@
   .entries { max-width: 720px; margin: 0 auto; }
   .chat-tab { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .chat-tab[hidden], .scroll[hidden] { display: none; }
-  .chat-tab > .pending { margin-left: 20px; margin-right: 20px; }
+  /* Popup de validation : collée juste au-dessus de la barre de saisie, jamais derrière elle. */
+  .pending.popup { margin: 0 12px 8px; max-height: 40vh; animation: popup-in .18s ease-out; }
+  .pending.popup .question { margin: 0; border-color: var(--brand, #4c8dff); box-shadow: 0 -8px 24px #0006; }
+  .pending.popup .question > p:first-child { margin-top: 0; font-weight: 650; }
+  .pending.popup .question .ide-btn { min-height: 44px; min-width: 112px; margin: 6px 8px 0 0; }
+  @keyframes popup-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { .pending.popup { animation: none; } }
   .ide-chat { position: relative; flex: 1; min-height: 0; }
   /* La marge basse de l'écran est gérée par la ligne d'état : pas de double espace sous la saisie. */
   .ide-chat :global(.composer) { padding-bottom: 4px; }

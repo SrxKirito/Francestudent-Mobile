@@ -1,6 +1,7 @@
 <!-- Chat Svelte : barre du haut, messages, saisie (voir ChatStore). -->
 <script lang="ts">
   import { tick } from "svelte";
+  import type { Snippet } from "svelte";
   import ChatComposer from "./ChatComposer.svelte";
   import ChatMessage from "./ChatMessage.svelte";
   import MessageContent from "./MessageContent.svelte";
@@ -20,9 +21,11 @@
     commands?: IdeCommand[];
     chat: ChatStore;
     openPreview?: (file: PreviewFile) => void;
+    /** Contenu affiché juste au-dessus de la barre de saisie (France IDE : validations demandées par l'ordinateur). */
+    aboveComposer?: Snippet;
   }
 
-  let { chat, skills, commands, openPreview }: Props = $props();
+  let { chat, skills, commands, openPreview, aboveComposer }: Props = $props();
 
   let messagesEl: HTMLElement | undefined = $state();
   let modelOpen = $state(false);
@@ -214,5 +217,6 @@
     <button id="scroll-bottom" class="scroll-bottom" class:hidden={!showScroll} type="button" aria-label="Aller en bas" title="Aller en bas" onclick={() => toBottom(true)}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M6 13l6 6 6-6"/></svg></button>
   </div>
 
+  {@render aboveComposer?.()}
   <ChatComposer {chat} {skills} {commands} />
 </div>
