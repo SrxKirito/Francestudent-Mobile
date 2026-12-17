@@ -386,7 +386,7 @@
               <div class="settings-image-section">
                 <h4 class="settings-subtitle">Génération d'images</h4>
          <div class="settings-field default-model-field">
-           <button id="settings-image-model-button" class="model-button default-model-button" type="button" aria-haspopup="listbox" aria-expanded={menu === "image-model" ? "true" : "false"} aria-controls="settings-image-models" aria-label="Modèle de génération d'images" title={imageModel ? "Modèle d'image : " + imageModel.name : "Modèle de génération d'images"} onclick={() => void toggleMenu("image-model")}>
+           <button id="settings-image-model-button" class="model-button default-model-button" type="button" aria-haspopup="listbox" aria-expanded={menu === "image-model" ? "true" : "false"} aria-controls="settings-image-models" aria-label="Modèle de génération d'images" onclick={() => void toggleMenu("image-model")}>
       <span id="settings-image-model-logo" class="model-logo" aria-hidden="true">{@html providerMark({ provider: "OpenAI" }, PROVIDER_LOGOS)}</span>
       <span class="model-name"><span id="settings-image-model-name" class="model-title">{imageModel?.name ?? "Choisir un modèle"}</span></span>
       {@render caret()}
