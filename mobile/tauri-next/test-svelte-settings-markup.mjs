@@ -36,8 +36,7 @@ function slice(source, from, to, offset = 0) {
 const flat = html => html.replace(/\s+aria-selected="[^"]*"/g, "").replace(/\s+tabindex="[^"]*"/g, "").replace(/&#10;|\n/g, " ");
 
 const legacyFrame = slice(indexHtml, '<div id="settings-modal"', "</nav>");
-const legacyGeneral = slice(indexHtml, '<section id="panel-general"', "</section>").replace(' aria-labelledby="tab-general" hidden>', ' aria-labelledby="tab-general">')
-  .replace(/<div class="settings-field default-model-field">\s*<button id="settings-image-model-button"[\s\S]*?<div id="settings-image-models"[^>]*><\/div>\s*<\/div>/, "");
+const legacyGeneral = slice(indexHtml, '<section id="panel-general"', "</section>").replace(' aria-labelledby="tab-general" hidden>', ' aria-labelledby="tab-general">');
 const legacyInterface = [...interfaceScript.split("\n").slice(51, 58).join("\n").matchAll(/'((?:[^'\\]|\\.)*)'/g)].map(match => match[1]).join("");
 
 function elements(html) {
@@ -233,10 +232,11 @@ try {
     assert.ok(/id="default-model-name"[^>]*><span class="model-title">Automatique</.test(out));
   });
 
-  await test("génération d’images : interrupteur disponible sans sélecteur de modèle", () => {
+  await test("génération d’images : interrupteur et sélecteur de modèle", () => {
     const out = panel(build());
     assert.ok(/id="image-tool-toggle"[^>]*\schecked/.test(out));
-    assert.ok(!out.includes("settings-image-model-button"));
+    assert.ok(out.includes("settings-image-model-button"));
+    assert.ok(out.includes("GPT Image 2.5 Flare"));
   });
 
   await test("chargement : champs et lien Recherche web désactivés, statut, pas de bouton Réessayer", () => {

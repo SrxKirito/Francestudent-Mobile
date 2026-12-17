@@ -26,11 +26,11 @@
     onconfirm?: (text: string) => Promise<boolean>;
   }
 
-  type MenuId = "default" | "reasoning" | "compression" | "web-mode" | "web-filter";
+  type MenuId = "default" | "image-model" | "reasoning" | "compression" | "web-mode" | "web-filter";
 
   const AUTO_MODEL_MARK = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>';
-  const BUTTON_IDS: Record<MenuId, string> = { default: "default-model-button", reasoning: "gpt-reasoning-button", compression: "prompt-compression", "web-mode": "web-search-mode", "web-filter": "web-filter-type" };
-  const MENU_IDS: Record<MenuId, string> = { default: "default-model-menu", reasoning: "gpt-reasoning-menu", compression: "prompt-compression-menu", "web-mode": "web-search-mode-menu", "web-filter": "web-filter-type-menu" };
+  const BUTTON_IDS: Record<MenuId, string> = { default: "default-model-button", "image-model": "settings-image-model-button", reasoning: "gpt-reasoning-button", compression: "prompt-compression", "web-mode": "web-search-mode", "web-filter": "web-filter-type" };
+  const MENU_IDS: Record<MenuId, string> = { default: "default-model-menu", "image-model": "settings-image-models", reasoning: "gpt-reasoning-menu", compression: "prompt-compression-menu", "web-mode": "web-search-mode-menu", "web-filter": "web-filter-type-menu" };
   const WEB_FILTERS = [{ value: "allowlist", label: "Autoriser uniquement ces sites" }, { value: "blocklist", label: "Exclure ces sites" }] as const;
   const THEMES: readonly { id: Theme; label: string }[] = [
     { id: "system", label: "Système" },
@@ -48,6 +48,7 @@
   let opener: HTMLElement | null = null;
 
   const groups = $derived(store.groups);
+  const imageModel = $derived(store.catalog.imageModels.find(model => model.id === store.settings.imageModel) ?? store.catalog.imageModels[0]);
   const valid = $derived(store.defaultValid);
   const current = $derived(valid ? groups.flatMap(group => group.agents).find(agent => agent.id === store.settings.defaultAgentId) ?? null : null);
   const reasoningIndex = $derived(Math.max(0, REASONING_LEVELS.findIndex(level => level.value === store.reasoning)));
@@ -101,6 +102,13 @@
     store.setDefaultAgent(id);
     menu = null;
     focusButton("default");
+  }
+
+  function pickImageModel(id: string) {
+    if (!store.catalog.imageModels.some(model => model.id === id)) return;
+    store.setImageModel(id);
+    menu = null;
+    focusButton("image-model");
   }
 
   function pickReasoning(value: (typeof REASONING_LEVELS)[number]["value"]) {
@@ -377,6 +385,22 @@
               </div>
               <div class="settings-image-section">
                 <h4 class="settings-subtitle">Génération d'images</h4>
+         <div class="settings-field default-model-field">
+           <button id="settings-image-model-button" class="model-button default-model-button" type="button" aria-haspopup="listbox" aria-expanded={menu === "image-model" ? "true" : "false"} aria-controls="settings-image-models" aria-label="Modèle de génération d'images" title={imageModel ? "Modèle d'image : " + imageModel.name : "Modèle de génération d'images"} onclick={() => void toggleMenu("image-model")}>
+      <span id="settings-image-model-logo" class="model-logo" aria-hidden="true">{@html providerMark({ provider: "OpenAI" }, PROVIDER_LOGOS)}</span>
+      <span class="model-name"><span id="settings-image-model-name" class="model-title">{imageModel?.name ?? "Choisir un modèle"}</span></span>
+      {@render caret()}
+    </button>
+    <div id="settings-image-models" class="popover model-menu default-model-menu" class:hidden={menu !== "image-model"} role="listbox" aria-label="Modèle de génération d'images">
+      {#each store.catalog.imageModels as model (model.id)}
+        <button type="button" class="model-option" role="option" data-id={model.id} aria-selected={store.settings.imageModel === model.id ? "true" : "false"} onclick={() => pickImageModel(model.id)}>
+   <span class="model-logo" aria-hidden="true">{@html providerMark({ provider: "OpenAI" }, PROVIDER_LOGOS)}</span>
+          <span class="model-option-text"><span class="model-option-name">{model.name}</span></span>
+          {#if store.settings.imageModel === model.id}{@render check()}{/if}
+        </button>
+      {/each}
+           </div>
+  </div>
                 <label class="settings-toggle-row" for="image-tool-toggle">
                   <span class="settings-switch-text">
                     <span class="settings-switch-title">Générer des images dans le chat</span>
